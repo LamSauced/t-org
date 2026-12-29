@@ -1,0 +1,380 @@
+//! Headless t-org server and local admin CLI.
+
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use serde::Deserialize;
+use torg_core::users::{NewUser, UserPatch};
+use torg_core::{AdminCtx, Core, CoreConfig, Role, SecretBox};
+
+const DEFAULT_BIND: &str = "127.0.0.1:7700";
+
+#[derive(Parser)]
+#[command(
+    name = "t-org-server",
+    version,
+    about = "t-org organizer/assistant server"
+)]
+struct Cli {
+    /// Config file (TOML). Default: <config dir>/t-org/config.toml if it exists.
+    #[arg(long, env = "T_ORG_CONFIG", global = true)]
+    config: Option<PathBuf>,
+    /// Data directory (database, master key). Default: <data dir>/t-org.
+    #[arg(long, env = "T_ORG_DATA_DIR", global = true)]
+    data_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the server (default).
+    Serve(ServeArgs),
+    /// Manage user accounts.
+    User {
+        #[command(subcommand)]
+        cmd: UserCmd,
+    },
+    /// Manage invite codes.
+    Invite {
+        #[command(subcommand)]
+        cmd: InviteCmd,
+    },
+}
+
+#[derive(Args, Default)]
+struct ServeArgs {
+    /// Address to listen on, e.g. 0.0.0.0:7700 to accept LAN connections.
+    #[arg(long, env = "T_ORG_BIND")]
+    bind: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum UserCmd {
+    /// Create a user. Prints a generated password unless --password-stdin is used.
+    Add {
+        username: String,
+        #[arg(long)]
+        admin: bool,
+        #[arg(long)]
+        display_name: Option<String>,
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// List users.
+    List,
+    /// Reset a user's password (signs them out everywhere).
+    Passwd {
+        username: String,
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Grant or remove admin rights.
+    SetRole {
+        username: String,
+        #[arg(value_parser = ["admin", "user"])]
+        role: String,
+    },
+    /// Disable a user (signs them out everywhere).
+    Disable { username: String },
+    /// Re-enable a disabled user.
+    Enable { username: String },
+    /// Permanently delete a user and all their data.
+    Remove { username: String },
+}
+
+#[derive(Subcommand)]
+enum InviteCmd {
+    /// Create a one-time invite code.
+    Create {
+        #[arg(long)]
+        admin: bool,
+        /// Hours the invite stays valid (max 720).
+        #[arg(long, default_value_t = 168)]
+        hours: u32,
+        #[arg(long)]
+        note: Option<String>,
+    },
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    bind: Option<String>,
+    data_dir: Option<PathBuf>,
+    session_ttl_days: Option<u32>,
+    invite_ttl_hours: Option<u32>,
+}
+
+fn project_dirs() -> Option<directories::ProjectDirs> {
+    directories::ProjectDirs::from("", "", "t-org")
+}
+
+fn load_file_config(explicit: Option<&Path>) -> Result<FileConfig> {
+    let path = match explicit {
+        Some(p) => p.to_path_buf(),
+        None => match project_dirs().map(|d| d.config_dir().join("config.toml")) {
+            Some(p) if p.exists() => p,
+            _ => return Ok(FileConfig::default()),
+        },
+    };
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+}
+
+async fn open_core(data_dir: &Path, file: &FileConfig) -> Result<Core> {
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("creating {}", data_dir.display()))?;
+    let secrets = match std::env::var("T_ORG_MASTER_KEY") {
+        Ok(k) if !k.trim().is_empty() => SecretBox::from_base64(&k).context("T_ORG_MASTER_KEY")?,
+        _ => SecretBox::load_or_create(&data_dir.join("master.key"))?,
+    };
+    let mut config = CoreConfig::default();
+    if let Some(d) = file.session_ttl_days {
+        config.session_ttl = jiff::SignedDuration::from_hours(24 * i64::from(d.max(1)));
+    }
+    if let Some(h) = file.invite_ttl_hours {
+        config.invite_ttl = jiff::SignedDuration::from_hours(h.clamp(1, 720).into());
+    }
+    Ok(Core::open(data_dir.join("t-org.db"), secrets, config).await?)
+}
+
+fn read_password(from_stdin: bool) -> Result<(String, bool)> {
+    if from_stdin {
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        let pw = line.trim_end_matches(['\r', '\n']).to_owned();
+        if pw.is_empty() {
+            bail!("no password given on stdin");
+        }
+        Ok((pw, false))
+    } else {
+        Ok((torg_core::crypto::generate_password(), true))
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,tower_http=info".into()),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let file = load_file_config(cli.config.as_deref())?;
+    let data_dir = cli
+        .data_dir
+        .clone()
+        .or_else(|| file.data_dir.clone())
+        .or_else(|| project_dirs().map(|d| d.data_dir().to_path_buf()))
+        .context("could not determine a data directory; pass --data-dir")?;
+    let core = open_core(&data_dir, &file).await?;
+
+    match cli.cmd.unwrap_or(Cmd::Serve(ServeArgs::default())) {
+        Cmd::Serve(args) => serve(core, &data_dir, args.bind.or(file.bind)).await,
+        Cmd::User { cmd } => user_cmd(&core, cmd).await,
+        Cmd::Invite { cmd } => invite_cmd(&core, cmd).await,
+    }
+}
+
+async fn serve(core: Core, data_dir: &Path, bind: Option<String>) -> Result<()> {
+    let bind = bind.unwrap_or_else(|| DEFAULT_BIND.to_owned());
+    if core.user_count().await? == 0 {
+        tracing::warn!(
+            "no user accounts yet. Create the first admin with:\n    \
+             t-org-server --data-dir {} user add <name> --admin",
+            data_dir.display()
+        );
+    }
+    let listener = tokio::net::TcpListener::bind(&bind)
+        .await
+        .with_context(|| format!("binding {bind}"))?;
+    tracing::info!(addr = %listener.local_addr()?, data_dir = %data_dir.display(), "t-org server listening");
+    torg_server::serve(core, listener, shutdown_signal()).await?;
+    tracing::info!("shut down");
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+}
+
+async fn user_cmd(core: &Core, cmd: UserCmd) -> Result<()> {
+    let op = AdminCtx::local_operator();
+    let find = |name: String| {
+        let op = op.clone();
+        async move {
+            core.find_user_by_username(&op, &name)
+                .await
+                .map_err(|e| match e {
+                    torg_core::Error::NotFound => anyhow::anyhow!("no user named {name:?}"),
+                    e => e.into(),
+                })
+        }
+    };
+    match cmd {
+        UserCmd::Add {
+            username,
+            admin,
+            display_name,
+            password_stdin,
+        } => {
+            let (password, generated) = read_password(password_stdin)?;
+            let role = if admin { Role::Admin } else { Role::User };
+            let user = core
+                .create_user(
+                    &op,
+                    NewUser {
+                        username,
+                        display_name,
+                        password: password.clone(),
+                        role,
+                    },
+                )
+                .await?;
+            println!(
+                "created {} user {:?} ({})",
+                role.as_str(),
+                user.username,
+                user.id
+            );
+            if generated {
+                println!("password: {password}");
+            }
+        }
+        UserCmd::List => {
+            let users = core.list_users(&op).await?;
+            println!(
+                "{:<24} {:<6} {:<9} DISPLAY NAME",
+                "USERNAME", "ROLE", "STATUS"
+            );
+            for u in users {
+                let status = if u.disabled { "disabled" } else { "active" };
+                println!(
+                    "{:<24} {:<6} {:<9} {}",
+                    u.username,
+                    u.role.as_str(),
+                    status,
+                    u.display_name
+                );
+            }
+        }
+        UserCmd::Passwd {
+            username,
+            password_stdin,
+        } => {
+            let user = find(username).await?;
+            let (password, generated) = read_password(password_stdin)?;
+            core.update_user(
+                &op,
+                user.id,
+                UserPatch {
+                    password: Some(password.clone()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            println!(
+                "password updated for {:?}; all their sessions were signed out",
+                user.username
+            );
+            if generated {
+                println!("password: {password}");
+            }
+        }
+        UserCmd::SetRole { username, role } => {
+            let user = find(username).await?;
+            let role = if role == "admin" {
+                Role::Admin
+            } else {
+                Role::User
+            };
+            core.update_user(
+                &op,
+                user.id,
+                UserPatch {
+                    role: Some(role),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            println!("{:?} is now {}", user.username, role.as_str());
+        }
+        UserCmd::Disable { username } => {
+            let user = find(username).await?;
+            core.update_user(
+                &op,
+                user.id,
+                UserPatch {
+                    disabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            println!("disabled {:?}", user.username);
+        }
+        UserCmd::Enable { username } => {
+            let user = find(username).await?;
+            core.update_user(
+                &op,
+                user.id,
+                UserPatch {
+                    disabled: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            println!("enabled {:?}", user.username);
+        }
+        UserCmd::Remove { username } => {
+            let user = find(username).await?;
+            core.delete_user(&op, user.id).await?;
+            println!("removed {:?}", user.username);
+        }
+    }
+    Ok(())
+}
+
+async fn invite_cmd(core: &Core, cmd: InviteCmd) -> Result<()> {
+    let op = AdminCtx::local_operator();
+    match cmd {
+        InviteCmd::Create { admin, hours, note } => {
+            let (code, invite) = core
+                .create_invite(
+                    &op,
+                    torg_core::invites::NewInvite {
+                        role: Some(if admin { Role::Admin } else { Role::User }),
+                        note,
+                        valid_hours: Some(hours),
+                    },
+                )
+                .await?;
+            println!(
+                "invite code ({} role, expires {}):",
+                invite.role.as_str(),
+                invite.expires_at
+            );
+            println!("{code}");
+        }
+    }
+    Ok(())
+}

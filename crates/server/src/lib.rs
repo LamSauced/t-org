@@ -1,0 +1,91 @@
+//! t-org HTTP API. Used by the headless binary and embedded by the desktop app.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::{Method, header};
+use tokio::net::TcpListener;
+use torg_core::Core;
+use tower_http::compression::CompressionLayer;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+
+pub mod error;
+pub mod extract;
+mod limiter;
+mod routes;
+
+use limiter::LoginLimiter;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub core: Core,
+    limiter: Arc<LoginLimiter>,
+}
+
+impl AppState {
+    pub fn new(core: Core) -> Self {
+        Self {
+            core,
+            limiter: Arc::new(LoginLimiter::new(5, Duration::from_secs(15 * 60))),
+        }
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    // Auth is a bearer token, never a cookie, so allowing any origin is safe and
+    // lets the desktop/mobile shells and dev servers talk to the API.
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::PUT,
+            Method::DELETE,
+        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
+
+    Router::new()
+        .nest("/api", routes::api())
+        .route(
+            "/",
+            axum::routing::get(|| async {
+                "t-org server is running. The web UI is not built yet; see /api/health.\n"
+            }),
+        )
+        .layer(CompressionLayer::new())
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+/// Serve until `shutdown` resolves. Also runs periodic maintenance tasks.
+pub async fn serve(
+    core: Core,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let maintenance = tokio::spawn(maintenance(core.clone()));
+    let app = router(AppState::new(core)).into_make_service_with_connect_info::<SocketAddr>();
+    let res = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await;
+    maintenance.abort();
+    res
+}
+
+async fn maintenance(core: Core) {
+    let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+    loop {
+        tick.tick().await;
+        match core.purge_expired_sessions().await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(n, "purged expired sessions"),
+            Err(e) => tracing::warn!(error = %e, "session purge failed"),
+        }
+    }
+}

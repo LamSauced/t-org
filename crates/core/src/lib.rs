@@ -1,0 +1,104 @@
+//! t-org core: domain logic and storage, independent of HTTP and UI.
+
+pub mod auth;
+pub mod crypto;
+pub mod db;
+mod error;
+pub mod invites;
+pub mod sessions;
+pub mod users;
+
+use std::path::Path;
+use std::sync::Arc;
+
+pub use auth::{AdminCtx, Role, UserCtx};
+pub use crypto::SecretBox;
+pub use db::Db;
+pub use error::{Error, Result};
+
+#[derive(Debug, Clone)]
+pub struct CoreConfig {
+    /// Sliding session lifetime: extended whenever the session is used.
+    pub session_ttl: jiff::SignedDuration,
+    /// Default validity of a newly created invite.
+    pub invite_ttl: jiff::SignedDuration,
+}
+
+impl Default for CoreConfig {
+    fn default() -> Self {
+        Self {
+            session_ttl: jiff::SignedDuration::from_hours(24 * 90),
+            invite_ttl: jiff::SignedDuration::from_hours(24 * 7),
+        }
+    }
+}
+
+/// Cheap-to-clone handle to all core services.
+#[derive(Clone)]
+pub struct Core {
+    inner: Arc<CoreInner>,
+}
+
+struct CoreInner {
+    db: Db,
+    secrets: SecretBox,
+    config: CoreConfig,
+}
+
+impl Core {
+    pub async fn open(
+        db_path: impl AsRef<Path>,
+        secrets: SecretBox,
+        config: CoreConfig,
+    ) -> Result<Self> {
+        let db = Db::open(db_path).await?;
+        Ok(Self {
+            inner: Arc::new(CoreInner {
+                db,
+                secrets,
+                config,
+            }),
+        })
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.inner.db
+    }
+
+    pub fn secrets(&self) -> &SecretBox {
+        &self.inner.secrets
+    }
+
+    pub fn config(&self) -> &CoreConfig {
+        &self.inner.config
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::*;
+
+    pub struct TestCore {
+        pub core: Core,
+        _dir: tempfile::TempDir,
+    }
+
+    impl std::ops::Deref for TestCore {
+        type Target = Core;
+        fn deref(&self) -> &Core {
+            &self.core
+        }
+    }
+
+    pub async fn core() -> TestCore {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(
+            dir.path().join("t-org.db"),
+            SecretBox::from_key(&[1u8; 32]),
+            CoreConfig::default(),
+        )
+        .await
+        .unwrap();
+        TestCore { core, _dir: dir }
+    }
+}
