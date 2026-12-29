@@ -1,0 +1,67 @@
+<script lang="ts">
+  import { renderMarkdown } from "../lib/markdown";
+  import type { ChatMessage } from "../lib/types";
+  import ToolCard from "./ToolCard.svelte";
+
+  // One assistant step (with its tool calls and their results) or a user message.
+  let {
+    message,
+    results,
+    streaming = false,
+  }: { message: ChatMessage; results: Map<string, ChatMessage>; streaming?: boolean } = $props();
+
+  const meta = $derived((message.meta ?? {}) as { error?: string; cancelled?: boolean; model?: string });
+
+
+</script>
+
+{#if message.role === "user"}
+  <div class="msg user"><div class="bubble">{message.content}</div></div>
+{:else if message.role === "assistant"}
+  <div class="msg assistant">
+    {#if message.reasoning}
+      <details class="thinking" open={streaming && !message.content}>
+        <summary>{streaming && !message.content ? "Thinking…" : "Thoughts"}</summary>
+        <div class="reasoning">{message.reasoning}</div>
+      </details>
+    {/if}
+    {#if message.content}
+      <div class="md">{@html renderMarkdown(message.content)}</div>
+    {/if}
+    {#each message.tool_calls ?? [] as call (call.id)}
+      <ToolCard {call} result={results.get(call.id)} />
+    {/each}
+    {#if meta.error}<p class="danger-text small">⚠ {meta.error}</p>{/if}
+    {#if meta.cancelled}<p class="muted small">Stopped.</p>{/if}
+  </div>
+{/if}
+
+<style>
+  .msg { display: flex; flex-direction: column; gap: 0.4rem; margin: 0 0 1rem; }
+  .user { align-items: flex-end; }
+  .bubble {
+    background: var(--accent);
+    color: var(--accent-fg);
+    padding: 0.55rem 0.85rem;
+    border-radius: 16px 16px 4px 16px;
+    max-width: min(80%, 640px);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .assistant { max-width: 760px; overflow-wrap: anywhere; }
+  .thinking summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 0.4rem; }
+  .thinking summary::-webkit-details-marker { display: none; }
+  .thinking summary { color: var(--muted); font-size: 0.85rem; }
+  .thinking summary::before { content: "▸"; font-size: 0.7rem; }
+  .thinking[open] summary::before { content: "▾"; }
+  .reasoning {
+    white-space: pre-wrap;
+    color: var(--muted);
+    font-size: 0.85rem;
+    border-left: 2px solid var(--border);
+    padding: 0.25rem 0 0.25rem 0.75rem;
+    margin-top: 0.3rem;
+    max-height: 260px;
+    overflow-y: auto;
+  }
+</style>

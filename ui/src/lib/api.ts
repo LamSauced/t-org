@@ -1,0 +1,214 @@
+// Typed client for the t-org HTTP API.
+
+import type * as T from "./types";
+
+const TOKEN_KEY = "t-org.token";
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+let token: string | null = localStorage.getItem(TOKEN_KEY);
+let onUnauthorized: () => void = () => {};
+
+export const auth = {
+  get token() {
+    return token;
+  },
+  set(t: string | null) {
+    token = t;
+    if (t) localStorage.setItem(TOKEN_KEY, t);
+    else localStorage.removeItem(TOKEN_KEY);
+  },
+  /** Called when a request is rejected because the session ended. */
+  onUnauthorized(f: () => void) {
+    onUnauthorized = f;
+  },
+};
+
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export async function raw(method: Method, path: string, body?: unknown, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  let payload: BodyInit | undefined;
+  if (typeof body === "string") {
+    payload = body;
+  } else if (body !== undefined) {
+    headers.set("Content-Type", "application/json");
+    payload = JSON.stringify(body);
+  }
+  let resp: Response;
+  try {
+    resp = await fetch(path, { ...init, method, headers, body: payload });
+  } catch {
+    throw new ApiError(0, "network", "Can't reach the server. Check your connection.");
+  }
+  if (!resp.ok) {
+    let code = "error";
+    let message = `Request failed (${resp.status})`;
+    try {
+      const j = await resp.json();
+      code = j.error ?? code;
+      message = j.message ?? message;
+    } catch {
+      // not JSON
+    }
+    if (resp.status === 401 && code === "unauthenticated") onUnauthorized();
+    throw new ApiError(resp.status, code, message);
+  }
+  return resp;
+}
+
+async function json<R>(method: Method, path: string, body?: unknown): Promise<R> {
+  const resp = await raw(method, path, body);
+  if (resp.status === 204) return undefined as R;
+  const text = await resp.text();
+  return (text ? JSON.parse(text) : undefined) as R;
+}
+
+const q = (params: Record<string, string | number | boolean | undefined | null>) => {
+  const s = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") s.set(k, String(v));
+  const str = s.toString();
+  return str ? `?${str}` : "";
+};
+
+export const api = {
+  health: () => json<T.Health>("GET", "/api/health"),
+
+  // auth & profile
+  login: (username: string, password: string, device_name: string) =>
+    json<T.LoginResponse>("POST", "/api/auth/login", { username, password, device_name }),
+  register: (body: { invite: string; username: string; display_name?: string; password: string; device_name: string }) =>
+    json<T.LoginResponse>("POST", "/api/auth/register", body),
+  logout: () => json<void>("POST", "/api/auth/logout"),
+  me: () => json<T.User>("GET", "/api/me"),
+  updateMe: (display_name: string) => json<T.User>("PATCH", "/api/me", { display_name }),
+  changePassword: (current_password: string, new_password: string) =>
+    json<void>("POST", "/api/me/password", { current_password, new_password }),
+  sessions: () => json<T.SessionInfo[]>("GET", "/api/auth/sessions"),
+  revokeSession: (id: string) => json<void>("DELETE", `/api/auth/sessions/${id}`),
+
+  // chat
+  chatSettings: () => json<T.ChatSettings>("GET", "/api/me/chat-settings"),
+  setChatSettings: (s: T.ChatSettings) => json<T.ChatSettings>("PUT", "/api/me/chat-settings", s),
+  providers: () => json<T.ProviderProfile[]>("GET", "/api/providers"),
+  createProvider: (b: { name: string; base_url: string; api_key?: string; default_model?: string; shared?: boolean }) =>
+    json<T.ProviderProfile>("POST", "/api/providers", b),
+  updateProvider: (id: string, b: { name?: string; base_url?: string; api_key?: string; default_model?: string }) =>
+    json<T.ProviderProfile>("PATCH", `/api/providers/${id}`, b),
+  deleteProvider: (id: string) => json<void>("DELETE", `/api/providers/${id}`),
+  models: (id: string) => json<T.ModelInfo[]>("GET", `/api/providers/${id}/models`),
+  conversations: () => json<T.Conversation[]>("GET", "/api/conversations"),
+  createConversation: () => json<T.Conversation>("POST", "/api/conversations"),
+  conversation: (id: string) => json<T.ConversationDetail>("GET", `/api/conversations/${id}`),
+  renameConversation: (id: string, title: string) => json<T.Conversation>("PATCH", `/api/conversations/${id}`, { title }),
+  deleteConversation: (id: string) => json<void>("DELETE", `/api/conversations/${id}`),
+  /** Returns the streaming response; read it with `readSse`. */
+  sendMessage: (id: string, text: string, signal?: AbortSignal) =>
+    raw("POST", `/api/conversations/${id}/messages`, { text }, { signal, headers: { Accept: "text/event-stream" } }),
+  cancel: (id: string) => json<void>("POST", `/api/conversations/${id}/cancel`),
+
+  // calendar
+  calendars: () => json<T.Calendar[]>("GET", "/api/calendars"),
+  createCalendar: (name: string, color?: string) => json<T.Calendar>("POST", "/api/calendars", { name, color }),
+  updateCalendar: (id: string, b: { name?: string; color?: string }) => json<T.Calendar>("PATCH", `/api/calendars/${id}`, b),
+  deleteCalendar: (id: string) => json<void>("DELETE", `/api/calendars/${id}`),
+  importIcs: (id: string, text: string) =>
+    json<{ created: number; updated: number; skipped: string[] }>("POST", `/api/calendars/${id}/ics`, text),
+  exportIcsUrl: (id: string) => `/api/calendars/${id}/ics`,
+  events: (from: string, to: string, calendar_id?: string) =>
+    json<T.Occurrence[]>("GET", `/api/events${q({ from, to, calendar_id })}`),
+  item: (id: string) => json<T.Item>("GET", `/api/events/${id}`),
+  createEvent: (b: EventInput) => json<T.Item>("POST", "/api/events", b),
+  updateEvent: (id: string, b: EventInput, occurrence?: string) =>
+    json<T.Item>("PATCH", `/api/events/${id}${q({ occurrence })}`, b),
+  deleteEvent: (id: string, occurrence?: string) => json<void>("DELETE", `/api/events/${id}${q({ occurrence })}`),
+
+  // tasks
+  tasks: (include_completed: boolean) => json<T.Item[]>("GET", `/api/tasks${q({ include_completed })}`),
+  createTask: (b: TaskInput) => json<T.Item>("POST", "/api/tasks", b),
+  updateTask: (id: string, b: TaskInput) => json<T.Item>("PATCH", `/api/tasks/${id}`, b),
+  deleteTask: (id: string) => json<void>("DELETE", `/api/tasks/${id}`),
+
+  // notes
+  notes: (query?: string) => json<T.Note[]>("GET", `/api/notes${q({ q: query })}`),
+  createNote: (b: { title?: string; body?: string; pinned?: boolean }) => json<T.Note>("POST", "/api/notes", b),
+  updateNote: (id: string, b: { title?: string; body?: string; pinned?: boolean }) => json<T.Note>("PATCH", `/api/notes/${id}`, b),
+  deleteNote: (id: string) => json<void>("DELETE", `/api/notes/${id}`),
+
+  // sync
+  syncAccounts: () => json<T.SyncAccount[]>("GET", "/api/sync/accounts"),
+  addCaldav: (b: { name?: string; base_url: string; username: string; password: string }) =>
+    json<{ account: T.SyncAccount; calendars: T.DiscoveredCalendar[] }>("POST", "/api/sync/accounts", b),
+  updateSyncAccount: (id: string, b: { name?: string; username?: string; password?: string }) =>
+    json<T.SyncAccount>("PATCH", `/api/sync/accounts/${id}`, b),
+  deleteSyncAccount: (id: string) => json<void>("DELETE", `/api/sync/accounts/${id}`),
+  remoteCalendars: (id: string) => json<T.DiscoveredCalendar[]>("GET", `/api/sync/accounts/${id}/calendars`),
+  link: (id: string, b: { remote_url: string; mode: "two_way" | "pull_only"; calendar_id?: string }) =>
+    json<T.SyncLink>("POST", `/api/sync/accounts/${id}/links`, b),
+  unlink: (linkId: string) => json<void>("DELETE", `/api/sync/links/${linkId}`),
+  syncNow: (id: string) => json<T.LinkReport[]>("POST", `/api/sync/accounts/${id}/sync`),
+  conflicts: () => json<T.SyncConflict[]>("GET", "/api/sync/conflicts"),
+  restoreConflict: (id: string) => json<void>("POST", `/api/sync/conflicts/${id}/restore`),
+  dismissConflict: (id: string) => json<void>("DELETE", `/api/sync/conflicts/${id}`),
+  oauthStart: (provider: "google" | "microsoft") => json<T.OAuthStart>("POST", `/api/sync/oauth/${provider}/start`),
+
+  // admin
+  users: () => json<T.User[]>("GET", "/api/admin/users"),
+  createUser: (b: { username: string; display_name?: string; password: string; role: T.Role }) =>
+    json<T.User>("POST", "/api/admin/users", b),
+  updateUser: (id: string, b: { display_name?: string; role?: T.Role; disabled?: boolean; password?: string }) =>
+    json<T.User>("PATCH", `/api/admin/users/${id}`, b),
+  deleteUser: (id: string) => json<void>("DELETE", `/api/admin/users/${id}`),
+  invites: () => json<T.Invite[]>("GET", "/api/admin/invites"),
+  createInvite: (b: { role?: T.Role; note?: string; valid_hours?: number }) =>
+    json<{ code: string; invite: T.Invite }>("POST", "/api/admin/invites", b),
+  deleteInvite: (id: string) => json<void>("DELETE", `/api/admin/invites/${id}`),
+  serverSettings: () => json<{ public_url: string | null }>("GET", "/api/admin/server"),
+  setServerSettings: (public_url: string) => json<{ public_url: string | null }>("PUT", "/api/admin/server", { public_url }),
+  googleSettings: () => json<T.GoogleOAuthSettings>("GET", "/api/admin/oauth/google"),
+  setGoogleSettings: (b: { client_id?: string; client_secret?: string }) =>
+    json<T.GoogleOAuthSettings>("PUT", "/api/admin/oauth/google", b),
+  microsoftSettings: () => json<T.MicrosoftOAuthSettings>("GET", "/api/admin/oauth/microsoft"),
+  setMicrosoftSettings: (b: { client_id?: string; client_secret?: string; tenant?: string }) =>
+    json<T.MicrosoftOAuthSettings>("PUT", "/api/admin/oauth/microsoft", b),
+};
+
+export interface EventInput {
+  calendar_id?: string;
+  summary?: string;
+  description?: string;
+  location?: string;
+  start?: string;
+  end?: string;
+  duration_minutes?: number;
+  rrule?: string;
+  reminders?: T.Alarm[];
+  status?: string;
+}
+
+export interface TaskInput {
+  calendar_id?: string;
+  summary?: string;
+  description?: string;
+  due?: string;
+  priority?: number;
+  reminders?: T.Alarm[];
+  completed?: boolean;
+}
+
+/** Short label for this browser, used as the session's device name. */
+export function deviceName(): string {
+  const ua = navigator.userAgent;
+  const browser = /Firefox\//.test(ua) ? "Firefox" : /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
+  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${browser} on ${os}` : browser;
+}

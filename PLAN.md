@@ -206,8 +206,13 @@ Responsive from the start (mobile layout = same app). Connection layer abstracts
 - Tests: 103. Release binary 16.3 MB.
 - Notes: Radicale adds VTIMEZONE blocks to our uploads itself; other servers to be checked. Follow-ups: Graph delta queries; verify both OAuth providers against the real services once clients are registered; CalDAV URLs are user-supplied (same SSRF caveat as personal providers). Google allows one redirect style per client (Web = server callback over HTTPS, Desktop = loopback); see docs/google-sync.md.
 
-**M4 – Web UI**
-- Svelte SPA: login, chat, calendar, accounts, models, settings, admin; embedded into server binary; PWA manifest + service worker.
+**M4 – Web UI** ✅ done (2026-12-29)
+- `ui/`: Svelte 5 + Vite + TypeScript, no UI framework; 86 KB gzipped JS + 5 KB CSS. Light/dark, desktop sidebar / phone bottom tabs (safe-area aware).
+- Views: login / invite registration / first-run notice; chat (streaming, collapsible reasoning, tool-call cards, stop, follows replies still running after a reload); calendar (month / week time grid / agenda, editor with repeat + reminders, "this event / all events" for series, calendars with colors, visibility, ICS import/export); tasks; notes (autosave, search, Markdown preview); settings (profile, assistant model/effort/timezone/instructions, providers, sync accounts incl. CalDAV + Google/Microsoft sign-in + calendar linking + conflicts, devices); admin (users, invites with link, public URL, OAuth clients).
+- Live updates and reminders via `/api/stream` (toasts + system notifications when allowed). PWA: manifest, icons, service worker caching only the app shell.
+- Server: embeds `ui/dist` (rust-embed; release builds) with SPA fallback, strict CSP + security headers, immutable caching for hashed assets, ETag/304; occurrences now carry `starts_at`/`ends_at` instants.
+- Tests: 6 unit tests (SSE, date math, sanitizer), svelte-check clean, browser suites against the real server: smoke (8 checks incl. chat with Basalt muse-glimmer) and full (25 checks incl. CalDAV sync to Radicale and invite registration). Release binary with UI: 16.6 MB.
+- Follow-ups: web push for reminders when the app is closed (iOS needs it; M8), drag-to-move in the calendar, per-conversation model picker, offline editing.
 
 **M5 – Extensibility**
 - MCP client manager (global stdio/HTTP, personal HTTP), custom HTTP/shell tools, permission model, confirmation flow, tools UI.

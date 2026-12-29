@@ -1,0 +1,31 @@
+<script lang="ts">
+  import Tabs from "../components/Tabs.svelte";
+  import { router } from "../lib/state.svelte";
+  import Assistant from "./settings/Assistant.svelte";
+  import Devices from "./settings/Devices.svelte";
+  import Models from "./settings/Models.svelte";
+  import Profile from "./settings/Profile.svelte";
+  import Sync from "./settings/Sync.svelte";
+
+  const tab = $derived(router.route.path.split("/")[2] ?? "profile");
+</script>
+
+<div class="page">
+  <h1>Settings</h1>
+  <Tabs
+    base="/settings"
+    current={tab}
+    tabs={[
+      ["profile", "Profile"],
+      ["assistant", "Assistant"],
+      ["models", "Models"],
+      ["sync", "Sync"],
+      ["devices", "Devices"],
+    ]}
+  />
+  {#if tab === "assistant"}<Assistant />
+  {:else if tab === "models"}<Models />
+  {:else if tab === "sync"}<Sync />
+  {:else if tab === "devices"}<Devices />
+  {:else}<Profile />{/if}
+</div>

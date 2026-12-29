@@ -1,0 +1,378 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import Icon from "../components/Icon.svelte";
+  import MessageView from "../components/MessageView.svelte";
+  import { api, ApiError } from "../lib/api";
+  import { readSse } from "../lib/sse";
+  import { fail, navigate, router } from "../lib/state.svelte";
+  import { fmtRelative } from "../lib/time";
+  import type { AgentEvent, ChatMessage, Conversation } from "../lib/types";
+
+  let conversations: Conversation[] = $state([]);
+  let messages: ChatMessage[] = $state([]);
+  let title = $state("");
+  let loading = $state(false);
+
+  // The reply being generated.
+  let busy = $state(false);
+  let liveText = $state("");
+  let liveReasoning = $state("");
+  let liveTools: string[] = $state([]);
+  let error = $state("");
+  let abort: AbortController | null = null;
+
+  let input = $state("");
+  let scroller: HTMLElement | undefined = $state();
+  let textarea: HTMLTextAreaElement | undefined = $state();
+
+  // "/chat/<id>", "/chat/new" (empty thread, needed on phones) or "/chat".
+  const segment = $derived(router.route.path.split("/")[2] ?? null);
+  const currentId = $derived(segment && segment !== "new" ? segment : null);
+  // Set while send() creates a conversation, so the route change doesn't reload it mid-stream.
+  let justCreated: string | null = null;
+
+  // Tool results by call id, so each call card can show its result.
+  const results = $derived(new Map(messages.filter((m) => m.role === "tool" && m.tool_call_id).map((m) => [m.tool_call_id!, m])));
+  const visible = $derived(messages.filter((m) => m.role === "user" || m.role === "assistant"));
+  const model = $derived(
+    [...messages].reverse().find((m) => m.role === "assistant" && m.meta?.model)?.meta?.model as string | undefined,
+  );
+
+  async function loadList() {
+    try {
+      conversations = await api.conversations();
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  async function open(id: string | null) {
+    if (id && id === justCreated) {
+      justCreated = null;
+      return;
+    }
+    abort?.abort();
+    resetLive();
+    error = "";
+    if (!id) {
+      messages = [];
+      title = "";
+      return;
+    }
+    loading = true;
+    try {
+      const c = await api.conversation(id);
+      messages = c.messages;
+      title = c.title;
+      if (c.active) followRunning(id);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) navigate("/chat");
+      else fail(e);
+    } finally {
+      loading = false;
+      scrollDown(true);
+    }
+  }
+
+  $effect(() => {
+    loadList();
+  });
+  $effect(() => {
+    open(currentId);
+  });
+
+  function resetLive() {
+    busy = false;
+    liveText = "";
+    liveReasoning = "";
+    liveTools = [];
+  }
+
+  /** A reply is still being generated server-side (e.g. after a reload): poll until done. */
+  async function followRunning(id: string) {
+    busy = true;
+    while (currentId === id) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        const c = await api.conversation(id);
+        messages = c.messages;
+        if (!c.active) break;
+      } catch {
+        break;
+      }
+    }
+    if (currentId === id) resetLive();
+    scrollDown();
+  }
+
+  async function scrollDown(force = false) {
+    await tick();
+    if (!scroller) return;
+    const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+    if (force || near) scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  function onEvent(ev: AgentEvent) {
+    switch (ev.type) {
+      case "text":
+        liveText += ev.text;
+        break;
+      case "reasoning":
+        liveReasoning += ev.text;
+        break;
+      case "tool_call_started":
+        liveTools = [...liveTools, ev.name];
+        break;
+      case "message":
+        messages = [...messages, ev.message];
+        // A stored assistant step replaces what was streamed for it.
+        if (ev.message.role === "assistant") {
+          liveText = "";
+          liveReasoning = "";
+          liveTools = [];
+        }
+        break;
+      case "error":
+        error = ev.message;
+        break;
+      case "done":
+        break;
+    }
+    scrollDown();
+  }
+
+  async function send() {
+    const text = input.trim();
+    if (!text || busy) return;
+    let id = currentId;
+    error = "";
+    try {
+      if (!id) {
+        const c = await api.createConversation();
+        id = c.id;
+        conversations = [c, ...conversations];
+        justCreated = id;
+        title = c.title;
+        navigate(`/chat/${id}`);
+        await tick();
+      }
+      input = "";
+      resizeInput();
+      busy = true;
+      abort = new AbortController();
+      const resp = await api.sendMessage(id, text, abort.signal);
+      await readSse<AgentEvent>(resp, onEvent, abort.signal);
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "AbortError")) {
+        error = e instanceof Error ? e.message : String(e);
+        if (!messages.some((m) => m.role === "user" && m.content === text)) input = text;
+      }
+    } finally {
+      resetLive();
+      abort = null;
+      // The server titles a new conversation from its first message.
+      await loadList();
+      const c = conversations.find((x) => x.id === id);
+      if (c && id === currentId) title = c.title;
+    }
+  }
+
+  async function stop() {
+    if (!currentId) return;
+    try {
+      await api.cancel(currentId);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) fail(e);
+    }
+  }
+
+  async function rename() {
+    if (!currentId) return;
+    const t = prompt("Rename conversation", title);
+    if (!t?.trim()) return;
+    try {
+      const c = await api.renameConversation(currentId, t);
+      title = c.title;
+      loadList();
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  async function remove() {
+    if (!currentId || !confirm("Delete this conversation?")) return;
+    try {
+      await api.deleteConversation(currentId);
+      conversations = conversations.filter((c) => c.id !== currentId);
+      navigate("/chat");
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  }
+
+  function resizeInput() {
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = Math.min(textarea.scrollHeight, 200) + "px";
+  }
+
+  const liveMessage = $derived<ChatMessage>({
+    id: "live",
+    role: "assistant",
+    content: liveText,
+    reasoning: liveReasoning || undefined,
+    created_at: "",
+  });
+</script>
+
+<div class={["chat", segment && "has-thread"]}>
+  <aside class="list">
+    <div class="list-head">
+      <h2>Chats</h2>
+      <button class="primary small" onclick={() => navigate("/chat/new")}><Icon name="plus" size={16} />New</button>
+    </div>
+    <ul>
+      {#each conversations as c (c.id)}
+        <li>
+          <a href={`#/chat/${c.id}`} class={[c.id === currentId && "active"]}>
+            <span class="t">{c.title}</span>
+            <span class="muted small">{fmtRelative(c.updated_at)}</span>
+          </a>
+        </li>
+      {:else}
+        <li class="muted small pad">No conversations yet.</li>
+      {/each}
+    </ul>
+  </aside>
+
+  <section class="thread">
+    <header>
+      <button class="ghost icon back" onclick={() => navigate("/chat")} aria-label="All chats"><Icon name="left" /></button>
+      <div class="title">
+        <strong>{currentId ? title : "New chat"}</strong>
+        {#if model}<span class="badge">{model}</span>{/if}
+      </div>
+      {#if currentId}
+        <button class="ghost icon" onclick={rename} title="Rename" aria-label="Rename"><Icon name="edit" size={18} /></button>
+        <button class="ghost icon" onclick={remove} title="Delete" aria-label="Delete"><Icon name="trash" size={18} /></button>
+      {/if}
+    </header>
+
+    <div class="scroll" bind:this={scroller}>
+      <div class="inner">
+        {#if loading}
+          <p class="muted">Loading…</p>
+        {:else if !visible.length && !busy}
+          <div class="hello">
+            <h1>What can I help with?</h1>
+            <p class="muted">Ask about your schedule, add events and tasks, or save notes.</p>
+          </div>
+        {/if}
+        {#each visible as m (m.id)}
+          <MessageView message={m} {results} />
+        {/each}
+        {#if busy}
+          {#if liveText || liveReasoning}
+            <MessageView message={liveMessage} {results} streaming />
+          {/if}
+          {#each liveTools as name, i (i)}
+            <div class="pending-tool"><Icon name="tool" size={15} /> {name.replace(/_/g, " ")}…</div>
+          {/each}
+          {#if !liveText && !liveTools.length}<div class="typing" aria-label="Working"><span></span><span></span><span></span></div>{/if}
+        {/if}
+        {#if error}
+          <div class="err" role="alert">
+            {error}
+            {#if /no model configured|provider/i.test(error)}<a href="#/settings/models">Set up a model</a>{/if}
+          </div>
+        {/if}
+      </div>
+    </div>
+
+    <form
+      class="composer"
+      onsubmit={(e) => {
+        e.preventDefault();
+        send();
+      }}
+    >
+      <textarea
+        bind:this={textarea}
+        bind:value={input}
+        oninput={resizeInput}
+        onkeydown={onKey}
+        rows="1"
+        placeholder="Message t-org"
+        aria-label="Message"
+      ></textarea>
+      {#if busy}
+        <button type="button" class="icon" onclick={stop} aria-label="Stop" title="Stop"><Icon name="stop" /></button>
+      {:else}
+        <button type="submit" class="primary icon" disabled={!input.trim()} aria-label="Send" title="Send"><Icon name="send" /></button>
+      {/if}
+    </form>
+  </section>
+</div>
+
+<style>
+  .chat { display: grid; grid-template-columns: 270px 1fr; height: 100%; }
+  .list { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--surface); }
+  .list-head { display: flex; align-items: center; justify-content: space-between; padding: 0.85rem 0.85rem 0.5rem; }
+  .list-head h2 { margin: 0; }
+  ul { list-style: none; margin: 0; padding: 0 0.5rem 0.5rem; overflow-y: auto; }
+  li a {
+    display: flex;
+    flex-direction: column;
+    padding: 0.5rem 0.6rem;
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    text-decoration: none;
+  }
+  li a:hover { background: var(--surface-2); }
+  li a.active { background: var(--accent-soft); }
+  .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pad { padding: 0.5rem 0.6rem; }
+
+  .thread { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  header { display: flex; align-items: center; gap: 0.25rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); min-height: 52px; }
+  .title { flex: 1; display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+  .title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .back { display: none; }
+  .scroll { flex: 1; overflow-y: auto; }
+  .inner { max-width: 800px; margin: 0 auto; padding: 1.25rem 1rem; }
+  .hello { text-align: center; padding: 15vh 1rem 0; }
+  .pending-tool { color: var(--muted); font-size: 0.88rem; display: flex; gap: 0.4rem; align-items: center; margin: 0 0 0.5rem; }
+  .err { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); padding: 0.6rem 0.8rem; border-radius: var(--radius-sm); display: flex; gap: 0.75rem; flex-wrap: wrap; }
+  .typing { display: flex; gap: 4px; padding: 0.5rem 0; }
+  .typing span { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite ease-in-out; }
+  .typing span:nth-child(2) { animation-delay: 0.15s; }
+  .typing span:nth-child(3) { animation-delay: 0.3s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
+
+  .composer {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-end;
+    max-width: 800px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 0.5rem 1rem 1rem;
+  }
+  .composer textarea { min-height: 42px; max-height: 200px; resize: none; border-radius: 20px; padding: 0.6rem 1rem; }
+  .composer button { border-radius: 50%; width: 42px; height: 42px; flex-shrink: 0; }
+
+  @media (max-width: 899px) {
+    .chat { grid-template-columns: 1fr; }
+    .chat.has-thread .list { display: none; }
+    .chat:not(.has-thread) .thread { display: none; }
+    .chat:not(.has-thread) .list { border-right: 0; }
+    .back { display: inline-flex; }
+  }
+</style>

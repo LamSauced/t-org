@@ -17,6 +17,7 @@ pub mod error;
 pub mod extract;
 mod limiter;
 mod routes;
+mod ui;
 
 use limiter::LoginLimiter;
 
@@ -51,12 +52,7 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .nest("/api", routes::api())
-        .route(
-            "/",
-            axum::routing::get(|| async {
-                "t-org server is running. The web UI is not built yet; see /api/health.\n"
-            }),
-        )
+        .fallback(ui::serve)
         .layer(CompressionLayer::new())
         .layer(cors)
         .layer(TraceLayer::new_for_http())

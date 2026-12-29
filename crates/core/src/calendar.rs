@@ -77,6 +77,10 @@ pub struct Occurrence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<When>,
     pub all_day: bool,
+    /// The start as an instant (all-day/floating values placed in the viewer's zone).
+    pub starts_at: Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<Timestamp>,
     pub recurring: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
@@ -518,6 +522,8 @@ fn occurrence_of(
 ) -> Option<Occurrence> {
     let length = event_length(&item.data, tz);
     let end = item.data.end.as_ref().and(start.add(&length).ok());
+    let starts_at = start.to_timestamp(tz).ok()?;
+    let ends_at = end.as_ref().and_then(|e| e.to_timestamp(tz).ok());
     Some(Occurrence {
         event_id,
         calendar_id: item.calendar_id,
@@ -525,7 +531,9 @@ fn occurrence_of(
         summary: item.data.summary.clone(),
         location: item.data.location.clone(),
         all_day: start.is_date(),
-        sort_key: start.to_timestamp(tz).ok()?.as_second(),
+        sort_key: starts_at.as_second(),
+        starts_at,
+        ends_at,
         start,
         end,
         recurring: item.data.is_recurring() || item.data.recurrence_id.is_some(),
