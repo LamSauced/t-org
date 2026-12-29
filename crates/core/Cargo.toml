@@ -21,9 +21,12 @@ thiserror = "2.0.27"
 tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 torg-calendar = { version = "0.1.0", path = "../calendar" }
 torg-providers = { version = "0.1.0", path = "../providers" }
+torg-sync = { version = "0.1.0", path = "../sync" }
 tracing = "0.1.45"
 uuid = { version = "1.26.1", features = ["v7", "serde"] }
 zeroize = "1.9.2"
 
 [dev-dependencies]
+axum = "0.8.9"
 tempfile = "3.27.0"
+torg-sync = { path = "../sync", features = ["test-support"] }

@@ -35,6 +35,13 @@ Outlook/Exchange write TZIDs like `Pacific Standard Time`; a unit test checks ev
 mapped zone exists. Refresh occasionally from
 `https://github.com/unicode-org/cldr/blob/main/common/supplemental/windowsZones.xml`.
 
+## `quick-xml` — WebDAV/CalDAV responses
+
+Used only through `crates/sync/src/xml.rs`, which rejects DOCTYPE declarations
+(no external/custom entities → no XXE or entity-expansion attacks), expands only
+the five predefined entities and character references, and caps depth (64) and
+element count. Responses are also capped at 64 MB before parsing.
+
 ## TLS: `reqwest` + rustls with `aws-lc-rs`
 
 rustls deprecated its `ring` provider (no post-quantum key exchange). `aws-lc-rs`

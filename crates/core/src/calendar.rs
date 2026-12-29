@@ -36,6 +36,8 @@ pub struct Calendar {
     pub name: String,
     pub color: Option<String>,
     pub is_default: bool,
+    /// Pull-only synced calendars can't be edited locally.
+    pub read_only: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -122,7 +124,7 @@ pub struct ImportReport {
 
 // ---------------------------------------------------------------- helpers
 
-fn cal_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
+pub(crate) fn cal_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
     Ok(Calendar {
         id: uuid_at(r, 0)?,
         name: r.get(1)?,
@@ -130,10 +132,11 @@ fn cal_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
         is_default: r.get(3)?,
         created_at: ms_to_dt(r.get(4)?),
         updated_at: ms_to_dt(r.get(5)?),
+        read_only: r.get(6)?,
     })
 }
 
-const CAL_COLS: &str = "id, name, color, is_default, created_at, updated_at";
+pub(crate) const CAL_COLS: &str = "id, name, color, is_default, created_at, updated_at, read_only";
 pub(crate) const ITEM_COLS: &str = "id, calendar_id, kind, data, created_at, updated_at";
 
 fn parse_kind(s: &str) -> rusqlite::Result<ItemKind> {
@@ -326,7 +329,48 @@ fn is_done(kind: ItemKind, d: &ItemData) -> bool {
 }
 
 /// Insert or replace an item row, recomputing derived columns.
-fn store_item(
+/// Next value of the local change counter (sync uses it to find local edits).
+pub(crate) fn next_rev(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "UPDATE counters SET value = value + 1 WHERE name = 'item_rev' RETURNING value",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Remember that `uid` was deleted from a synced calendar so the deletion is
+/// pushed to the server. No-op for calendars without a sync link, or if other
+/// items with that UID remain.
+pub(crate) fn record_deletion(conn: &Connection, calendar_id: Uuid, uid: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO cal_tombstones (calendar_id, uid, deleted_at)
+         SELECT ?1, ?2, ?3
+         WHERE EXISTS (SELECT 1 FROM sync_links WHERE calendar_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM cal_items WHERE calendar_id = ?1 AND uid = ?2)",
+        params![calendar_id.to_string(), uid, now_ms()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn ensure_writable(conn: &Connection, calendar_id: Uuid) -> Result<()> {
+    let ro: bool = conn
+        .query_row(
+            "SELECT read_only FROM calendars WHERE id = ?1",
+            [calendar_id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if ro {
+        Err(Error::conflict(
+            "this calendar is read-only (it is synced in pull-only mode)",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn store_item(
     conn: &Connection,
     user_id: Uuid,
     calendar_id: Uuid,
@@ -337,12 +381,17 @@ fn store_item(
     let (span_start, span_end) = compute_span(kind, data);
     let json = serde_json::to_string(data).map_err(|e| Error::Internal(e.into()))?;
     let now = now_ms();
+    let rev = next_rev(conn)?;
+    conn.execute(
+        "DELETE FROM cal_tombstones WHERE calendar_id = ?1 AND uid = ?2",
+        params![calendar_id.to_string(), data.uid],
+    )?;
     conn.execute(
         "INSERT INTO cal_items (id, user_id, calendar_id, kind, uid, recurrence_id, summary, data, span_start, span_end,
-                                has_alarms, done, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+                                has_alarms, done, created_at, updated_at, rev)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)
          ON CONFLICT (id) DO UPDATE SET calendar_id = ?3, uid = ?5, recurrence_id = ?6, summary = ?7, data = ?8,
-             span_start = ?9, span_end = ?10, has_alarms = ?11, done = ?12, updated_at = ?13",
+             span_start = ?9, span_end = ?10, has_alarms = ?11, done = ?12, updated_at = ?13, rev = ?14",
         params![
             id.to_string(),
             user_id.to_string(),
@@ -356,7 +405,8 @@ fn store_item(
             span_end,
             !data.alarms.is_empty(),
             is_done(kind, data),
-            now
+            now,
+            rev
         ],
     )
     .map_err(|e| {
@@ -373,7 +423,7 @@ fn store_item(
     )?)
 }
 
-fn get_owned_item(
+pub(crate) fn get_owned_item(
     conn: &Connection,
     user_id: Uuid,
     id: Uuid,
@@ -393,7 +443,7 @@ fn get_owned_item(
     }
 }
 
-fn owned_calendar(conn: &Connection, user_id: Uuid, id: Uuid) -> Result<Calendar> {
+pub(crate) fn owned_calendar(conn: &Connection, user_id: Uuid, id: Uuid) -> Result<Calendar> {
     conn.query_row(
         &format!("SELECT {CAL_COLS} FROM calendars WHERE id = ?1 AND user_id = ?2"),
         params![id.to_string(), user_id.to_string()],
@@ -680,6 +730,7 @@ impl Core {
             .db()
             .write(move |c| {
                 let cal = resolve_calendar(c, uid, input.calendar_id)?;
+                ensure_writable(c, cal.id)?;
                 store_item(c, uid, cal.id, ItemKind::Event, Uuid::now_v7(), &data)
             })
             .await?;
@@ -702,6 +753,7 @@ impl Core {
             .db()
             .write(move |c| {
                 let master = get_owned_item(c, uid, id, Some(ItemKind::Event))?;
+                ensure_writable(c, master.calendar_id)?;
                 let tx = c.transaction()?;
                 let (target_id, mut data) = match &occurrence {
                     None => (master.id, master.data.clone()),
@@ -721,13 +773,23 @@ impl Core {
                     (None, _) => master.calendar_id,
                 };
                 if cal_id != master.calendar_id {
-                    // Move overrides along with the series.
-                    tx.execute(
-                        "UPDATE cal_items SET calendar_id = ?3 WHERE calendar_id = ?1 AND uid = ?2 AND recurrence_id IS NOT NULL",
-                        params![master.calendar_id.to_string(), master.data.uid, cal_id.to_string()],
-                    )?;
+                    ensure_writable(&tx, cal_id)?;
+                    // Move the whole UID group (overrides too); re-store each so it gets a new rev.
+                    let mut stmt = tx.prepare(&format!(
+                        "SELECT {ITEM_COLS} FROM cal_items WHERE calendar_id = ?1 AND uid = ?2 AND recurrence_id IS NOT NULL"
+                    ))?;
+                    let overrides: Vec<Item> = stmt
+                        .query_map(params![master.calendar_id.to_string(), master.data.uid], item_from_row)?
+                        .collect::<rusqlite::Result<_>>()?;
+                    drop(stmt);
+                    for o in overrides {
+                        store_item(&tx, uid, cal_id, ItemKind::Event, o.id, &o.data)?;
+                    }
                 }
                 let item = store_item(&tx, uid, cal_id, ItemKind::Event, target_id, &data)?;
+                if cal_id != master.calendar_id {
+                    record_deletion(&tx, master.calendar_id, &master.data.uid)?;
+                }
                 tx.commit()?;
                 Ok(item)
             })
@@ -749,6 +811,7 @@ impl Core {
         self.db()
             .write(move |c| {
                 let item = get_owned_item(c, uid, id, Some(ItemKind::Event))?;
+                ensure_writable(c, item.calendar_id)?;
                 let tx = c.transaction()?;
                 match occurrence {
                     None => {
@@ -756,6 +819,7 @@ impl Core {
                             "DELETE FROM cal_items WHERE calendar_id = ?1 AND uid = ?2",
                             params![item.calendar_id.to_string(), item.data.uid],
                         )?;
+                        record_deletion(&tx, item.calendar_id, &item.data.uid)?;
                     }
                     Some(occ) => {
                         if item.data.recurrence_id.is_some() || !item.data.is_recurring() {
@@ -917,6 +981,7 @@ impl Core {
             .db()
             .write(move |c| {
                 let cal = resolve_calendar(c, uid, input.calendar_id)?;
+                ensure_writable(c, cal.id)?;
                 store_item(c, uid, cal.id, ItemKind::Task, Uuid::now_v7(), &data)
             })
             .await?;
@@ -931,6 +996,7 @@ impl Core {
             .db()
             .write(move |c| {
                 let item = get_owned_item(c, uid, id, Some(ItemKind::Task))?;
+                ensure_writable(c, item.calendar_id)?;
                 let mut data = item.data.clone();
                 apply_task_input(&mut data, &input, &tz_name)?;
                 data.sequence += 1;
@@ -943,7 +1009,12 @@ impl Core {
                     }
                     None => item.calendar_id,
                 };
-                store_item(c, uid, cal_id, ItemKind::Task, id, &data)
+                ensure_writable(c, cal_id)?;
+                let stored = store_item(c, uid, cal_id, ItemKind::Task, id, &data)?;
+                if cal_id != item.calendar_id {
+                    record_deletion(c, item.calendar_id, &item.data.uid)?;
+                }
+                Ok(stored)
             })
             .await?;
         self.changed(ctx, "tasks");
@@ -954,8 +1025,10 @@ impl Core {
         let uid = ctx.user_id();
         self.db()
             .write(move |c| {
-                get_owned_item(c, uid, id, Some(ItemKind::Task))?;
+                let item = get_owned_item(c, uid, id, Some(ItemKind::Task))?;
+                ensure_writable(c, item.calendar_id)?;
                 c.execute("DELETE FROM cal_items WHERE id = ?1", [id.to_string()])?;
+                record_deletion(c, item.calendar_id, &item.data.uid)?;
                 Ok(())
             })
             .await?;
@@ -981,6 +1054,7 @@ impl Core {
             .db()
             .write(move |c| {
                 owned_calendar(c, uid, calendar_id)?;
+                ensure_writable(c, calendar_id)?;
                 let tx = c.transaction()?;
                 let (mut created, mut updated) = (0, 0);
                 for (kind, mut data) in items {

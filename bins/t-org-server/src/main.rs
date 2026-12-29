@@ -47,6 +47,39 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ProviderCmd,
     },
+    /// Server-wide settings.
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Show server settings.
+    Show,
+    /// Set the externally reachable URL, e.g. https://org.example.com
+    /// (needed for OAuth redirects). Pass "" to clear.
+    PublicUrl { url: String },
+    /// Configure the Microsoft app registration used for Outlook/Microsoft 365 sync.
+    Microsoft {
+        #[arg(long)]
+        client_id: String,
+        /// "common" (default), "organizations", "consumers" or a tenant id.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// Read the client secret from stdin (Web app registrations).
+        #[arg(long)]
+        client_secret_stdin: bool,
+    },
+    /// Configure the Google OAuth client used for Google Calendar sync.
+    Google {
+        #[arg(long)]
+        client_id: String,
+        /// Read the client secret from stdin.
+        #[arg(long)]
+        client_secret_stdin: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -206,6 +239,7 @@ async fn main() -> Result<()> {
         Cmd::User { cmd } => user_cmd(&core, cmd).await,
         Cmd::Invite { cmd } => invite_cmd(&core, cmd).await,
         Cmd::Provider { cmd } => provider_cmd(&core, cmd).await,
+        Cmd::Config { cmd } => config_cmd(&core, cmd).await,
     }
 }
 
@@ -463,6 +497,117 @@ async fn provider_cmd(core: &Core, cmd: ProviderCmd) -> Result<()> {
                     p.default_model.as_deref().unwrap_or("-"),
                     p.base_url
                 );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
+    use torg_core::server_settings::{GoogleOAuthInput, ServerSettings};
+    let op = AdminCtx::local_operator();
+    match cmd {
+        ConfigCmd::Show => {
+            let s = core.server_settings(&op).await?;
+            let g = core.google_oauth_settings(&op).await?;
+            println!(
+                "public_url:          {}",
+                s.public_url.as_deref().unwrap_or("(not set)")
+            );
+            println!(
+                "google client_id:    {}",
+                g.client_id.as_deref().unwrap_or("(not set)")
+            );
+            println!("google secret set:   {}", g.has_client_secret);
+            println!(
+                "google redirect_uri: {}",
+                g.redirect_uri.as_deref().unwrap_or("(needs public_url)")
+            );
+            let ms = core.microsoft_oauth_settings(&op).await?;
+            println!(
+                "microsoft client_id: {}",
+                ms.client_id.as_deref().unwrap_or("(not set)")
+            );
+            println!("microsoft tenant:    {}", ms.tenant);
+            println!("microsoft secret:    {}", ms.has_client_secret);
+        }
+        ConfigCmd::PublicUrl { url } => {
+            let s = core
+                .set_server_settings(
+                    &op,
+                    ServerSettings {
+                        public_url: Some(url),
+                    },
+                )
+                .await?;
+            println!(
+                "public_url: {}",
+                s.public_url.as_deref().unwrap_or("(cleared)")
+            );
+        }
+        ConfigCmd::Microsoft {
+            client_id,
+            tenant,
+            client_secret_stdin,
+        } => {
+            use torg_core::server_settings::MicrosoftOAuthInput;
+            let secret = if client_secret_stdin {
+                Some(read_password(true)?.0)
+            } else {
+                None
+            };
+            let ms = core
+                .set_microsoft_oauth_settings(
+                    &op,
+                    MicrosoftOAuthInput {
+                        client_id: Some(client_id),
+                        client_secret: secret,
+                        tenant,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            println!(
+                "Microsoft app configured (tenant {}, secret set: {}).",
+                ms.tenant, ms.has_client_secret
+            );
+            match ms.redirect_uri {
+                Some(r) => {
+                    println!("Add this redirect URI to the app registration (Web platform): {r}")
+                }
+                None => println!(
+                    "Set a public URL (config public-url) to use browser sign-in; the desktop app can sign in without one."
+                ),
+            }
+        }
+        ConfigCmd::Google {
+            client_id,
+            client_secret_stdin,
+        } => {
+            let secret = if client_secret_stdin {
+                Some(read_password(true)?.0)
+            } else {
+                None
+            };
+            let g = core
+                .set_google_oauth_settings(
+                    &op,
+                    GoogleOAuthInput {
+                        client_id: Some(client_id),
+                        client_secret: secret,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            println!(
+                "Google OAuth client configured (secret set: {}).",
+                g.has_client_secret
+            );
+            match g.redirect_uri {
+                Some(r) => println!("Register this redirect URI with Google: {r}"),
+                None => println!(
+                    "Set a public URL (config public-url) to use browser sign-in; the desktop app can sign in without one."
+                ),
             }
         }
     }

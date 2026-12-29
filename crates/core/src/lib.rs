@@ -11,8 +11,11 @@ pub mod invites;
 pub mod notes;
 pub mod profiles;
 pub mod reminders;
+pub mod server_settings;
 pub mod sessions;
 pub mod settings;
+pub mod sync;
+mod sync_remote;
 pub mod tools;
 pub mod users;
 
@@ -55,6 +58,10 @@ struct CoreInner {
     config: CoreConfig,
     turns: agent::ActiveTurns,
     bus: reminders::Bus,
+    /// Sync links currently being synced (prevents overlapping runs).
+    syncing: std::sync::Mutex<std::collections::HashSet<uuid::Uuid>>,
+    /// OAuth sign-ins in progress, by `state`.
+    oauth_pending: std::sync::Mutex<std::collections::HashMap<String, sync::PendingAuth>>,
     /// Tests: use this model client instead of building one from the profile.
     #[cfg(test)]
     test_provider: std::sync::Mutex<Option<Arc<dyn torg_providers::ChatProvider>>>,
@@ -74,6 +81,8 @@ impl Core {
                 config,
                 turns: Default::default(),
                 bus: reminders::new_bus(),
+                syncing: Default::default(),
+                oauth_pending: Default::default(),
                 #[cfg(test)]
                 test_provider: Default::default(),
             }),

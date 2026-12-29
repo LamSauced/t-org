@@ -11,6 +11,7 @@ mod chat;
 mod me;
 mod organizer;
 mod providers;
+mod sync;
 
 pub fn api() -> Router<AppState> {
     Router::new()
@@ -87,6 +88,36 @@ pub fn api() -> Router<AppState> {
                 .delete(organizer::delete_note),
         )
         .route("/stream", get(organizer::stream))
+        .route(
+            "/sync/accounts",
+            get(sync::list_accounts).post(sync::create_account),
+        )
+        .route(
+            "/sync/accounts/{id}",
+            patch(sync::update_account).delete(sync::delete_account),
+        )
+        .route("/sync/accounts/{id}/calendars", get(sync::remote_calendars))
+        .route("/sync/accounts/{id}/links", post(sync::link))
+        .route("/sync/accounts/{id}/sync", post(sync::sync_now))
+        .route("/sync/links/{id}", delete(sync::unlink))
+        .route("/sync/conflicts", get(sync::list_conflicts))
+        .route("/sync/conflicts/{id}", delete(sync::dismiss_conflict))
+        .route("/sync/conflicts/{id}/restore", post(sync::restore_conflict))
+        .route("/sync/oauth/{provider}/start", post(sync::oauth_start))
+        .route("/sync/oauth/{provider}/finish", post(sync::oauth_finish))
+        .route("/sync/oauth/callback", get(sync::oauth_callback))
+        .route(
+            "/admin/oauth/google",
+            get(sync::get_google_settings).put(sync::put_google_settings),
+        )
+        .route(
+            "/admin/oauth/microsoft",
+            get(sync::get_microsoft_settings).put(sync::put_microsoft_settings),
+        )
+        .route(
+            "/admin/server",
+            get(sync::get_server_settings).put(sync::put_server_settings),
+        )
         .route(
             "/admin/users",
             get(admin::list_users).post(admin::create_user),

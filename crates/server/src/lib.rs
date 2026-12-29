@@ -71,12 +71,14 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let maintenance = tokio::spawn(maintenance(core.clone()));
     let reminders = tokio::spawn(core.clone().run_reminder_scheduler());
+    let sync = tokio::spawn(core.clone().run_sync_scheduler());
     let app = router(AppState::new(core)).into_make_service_with_connect_info::<SocketAddr>();
     let res = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await;
     maintenance.abort();
     reminders.abort();
+    sync.abort();
     res
 }
 
