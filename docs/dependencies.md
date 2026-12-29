@@ -67,12 +67,16 @@ own repository; nothing runs for dependents. Adds about 4.5 MB to the release bi
 Public-only DNS resolver + IP-literal and redirect checks for reqwest clients
 that connect to user-supplied URLs. See docs/tools.md → Network policy.
 
-## Memory: no `sqlite-vec`, no in-process embedding model (yet)
+## Memory: `fastembed` (candle backend only), no `sqlite-vec`
 
-The plan named `sqlite-vec` and `fastembed`. Vectors are plain SQLite blobs with a
-brute-force dot product instead: at personal scale (thousands of chunks) it takes
-milliseconds and avoids a pre-1.0 C extension. In-process embeddings (`fastembed`,
-ONNX Runtime) are deferred: `ort` downloads prebuilt native libraries at build time
-and would add tens of MB. Local models are supported by running them in a local
-server (llama.cpp, Ollama) behind the OpenAI-compatible endpoint.
+The built-in embedding model uses `fastembed` with only its `qwen3-text` feature:
+the pure-Rust candle backend loading a GGUF file. Not used: its default ONNX
+Runtime backend (`ort` downloads native libraries at build time), `hf-hub` (t-org
+downloads the two model files itself, over its own rustls client, with pinned
+SHA-256 hashes), image models. Adds ~5 MB to the release binary; behind the
+default `local-embed` feature. `tokenizers` brings `esaxx-rs` (C++, compiled with
+`cc`).
 
+Vectors are plain SQLite blobs with a brute-force dot product instead of
+`sqlite-vec`: at personal scale (thousands of chunks) it takes milliseconds and
+avoids a pre-1.0 C extension.

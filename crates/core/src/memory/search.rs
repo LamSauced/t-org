@@ -143,7 +143,7 @@ fn load_hits(conn: &rusqlite::Connection, ids: &[(i64, Option<f32>)]) -> Result<
 impl Core {
     async fn embed_query(&self, model: &Model, q: &str) -> Option<Vec<f32>> {
         let input = format!("{}{q}", model.query_prefix);
-        match tokio::time::timeout(QUERY_TIMEOUT, model.embedder.embed(&[input])).await {
+        match tokio::time::timeout(QUERY_TIMEOUT, model.embed(&[input])).await {
             Ok(Ok(mut v)) => v.pop(),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "query embedding failed; keyword search only");
@@ -291,7 +291,7 @@ impl Core {
                 .iter()
                 .map(|s| format!("{}: {}", s.name, s.description))
                 .collect();
-            match model.embedder.embed(&texts).await {
+            match model.embed(&texts).await {
                 Ok(vecs) => {
                     let mut cache = self
                         .memory()

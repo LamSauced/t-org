@@ -5,18 +5,28 @@ conversations by meaning ("teeth checkup" finds "Dentist") and by keywords.
 
 ## Setup (admin)
 
-Memory works with keywords alone. For search by meaning, point t-org at an
-embedding model: any OpenAI-compatible `/v1/embeddings` server (llama.cpp,
-Ollama, LM Studio, HF TEI, OpenAI).
+Memory works out of the box. Admin → Memory offers three embedding models:
 
-- Web: Admin → Memory: server URL, model (if the server needs one), API key,
-  query prefix, recall threshold. Saving tests the model first.
-- CLI: `t-org-server config embedding --base-url http://127.0.0.1:8081 --qwen3`
-  (`--base-url ""` turns it off; `config show` prints index counts).
+- **Built-in** (default): Qwen3-Embedding-0.6B (Q8_0 GGUF) running inside the
+  server on the CPU, through fastembed's pure-Rust (candle) backend. On first
+  start the server downloads it (~650 MB) from Hugging Face into
+  `<data dir>/models` (or `--models-dir` / `T_ORG_MODELS_DIR`), checking pinned
+  SHA-256 hashes; search uses keywords until it's ready. It's loaded on first use
+  (~0.5 s, ~650 MB of memory) and unloaded after 10 idle minutes. For offline
+  installs, point it at files already on disk:
+  `t-org-server config embedding --gguf model.gguf --tokenizer tokenizer.json`.
+  Builds without it: `cargo build --release -p t-org-server --no-default-features`.
+- **Embedding server**: any OpenAI-compatible `/v1/embeddings` endpoint
+  (llama.cpp, Ollama, LM Studio, HF TEI, OpenAI):
+  `t-org-server config embedding --base-url http://127.0.0.1:8081 --qwen3`.
+- **Off**: keyword search only (`--mode off`).
+
+Saving a server or local files tests them first. `config show` prints the mode
+and index counts.
 
 **Query prefix**: some models expect an instruction before search queries
-(stored text is embedded as is). Buttons fill in the right one for Qwen3-Embedding,
-nomic-embed and E5.
+(stored text is embedded as is). The built-in model uses Qwen3's; for servers,
+buttons fill in the right one for Qwen3-Embedding, nomic-embed and E5.
 
 **Recall threshold** (default 0.42): minimum similarity for automatic recall.
 Measured with Qwen3-Embedding-0.6B and its instruction: relevant matches score
@@ -49,6 +59,8 @@ Everything is per user: no query can return another user's data.
 
 ## Design notes
 
+- The built-in model's vectors match llama.cpp's for the same GGUF (cosine 0.997),
+  so thresholds carry over between the two.
 - Vectors are stored as blobs in SQLite and compared by brute force. At personal
   scale (thousands of chunks) a query takes milliseconds. A vector index
   (`sqlite-vec` or similar) can replace it if needed.

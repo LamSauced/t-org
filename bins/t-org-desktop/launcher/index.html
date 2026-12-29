@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>t-org</title>
+  <link rel="stylesheet" href="launcher.css" />
+  <script src="launcher.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><img src="icon.png" alt="" width="40" height="40" /><h1>t-org</h1></header>
+
+    <p id="status" class="muted" role="status">Starting…</p>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section id="choose" hidden>
+      <h2>Where should t-org run?</h2>
+      <form id="host-form" class="card">
+        <h3>On this computer</h3>
+        <p class="muted">Your data stays here. Phones and other computers can connect to it too. The first start downloads a search model (~650 MB) in the background.</p>
+        <label class="check"><input type="checkbox" id="lan" /> Let other devices on my network connect</label>
+        <label class="check"><input type="checkbox" id="commands" /> Allow tools that run programs on this computer (advanced)</label>
+        <button class="primary" type="submit">Use this computer</button>
+      </form>
+      <form id="remote-form" class="card">
+        <h3>Connect to a t-org server</h3>
+        <p class="muted">For example one running on a home server or another computer.</p>
+        <label>Server address <input id="url" placeholder="192.168.1.20:7700 or https://org.example.com" autocapitalize="none" spellcheck="false" required /></label>
+        <button class="primary" type="submit">Connect</button>
+      </form>
+    </section>
+
+    <section id="setup" hidden>
+      <form id="admin-form" class="card">
+        <h2>Create your account</h2>
+        <p class="muted">You'll be the administrator of the t-org on this computer. You can invite others later.</p>
+        <label>Username <input id="username" autocomplete="username" autocapitalize="none" required minlength="3" maxlength="32" /></label>
+        <label>Password <input id="password" type="password" autocomplete="new-password" required minlength="8" /></label>
+        <button class="primary" type="submit">Create account</button>
+      </form>
+    </section>
+
+    <footer>
+      <label class="check small"><input type="checkbox" id="autostart" /> Start t-org when I sign in to this computer</label>
+      <p id="where" class="muted small"></p>
+    </footer>
+  </main>
+</body>
+</html>

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["local-embed"]
+local-embed = ["torg-core/local-embed"]
+
 [dependencies]
 anyhow = "1.0.105"
 axum = "0.8.9"
@@ -15,7 +19,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.27"
 tokio = { version = "1.55.1", features = ["full"] }
-torg-core = { version = "0.1.0", path = "../core" }
+torg-core = { version = "0.1.0", path = "../core", default-features = false }
 tower-http = { version = "0.7.1", features = ["cors", "trace", "compression-gzip"] }
 tracing = "0.1.45"
 uuid = "1.26.1"

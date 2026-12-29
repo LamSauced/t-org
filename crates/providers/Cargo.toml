@@ -5,7 +5,14 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+# In-process embeddings (Qwen3-Embedding GGUF on the CPU, pure Rust).
+local-embed = ["dep:fastembed", "dep:candle-core", "tokio/rt"]
+
 [dependencies]
+fastembed = { version = "8.1.2", default-features = false, features = ["qwen3-text"], optional = true }
+candle-core = { version = "0.11", optional = true }
 torg-net = { version = "0.1.0", path = "../net" }
 futures = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "json", "rustls", "rustls-no-provider", "stream"] }

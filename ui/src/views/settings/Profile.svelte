@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inDesktopApp } from "../../lib/notify";
   import { api } from "../../lib/api";
   import { fail, session, toast } from "../../lib/state.svelte";
 
@@ -6,7 +7,8 @@
   let current = $state("");
   let next = $state("");
   let confirmPw = $state("");
-  let permission = $state("Notification" in window ? Notification.permission : "unsupported");
+  // The desktop app shows notifications natively, no browser permission needed.
+  let permission = $state(inDesktopApp() ? "granted" : "Notification" in window ? Notification.permission : "unsupported");
 
   async function saveName(e: SubmitEvent) {
     e.preventDefault();

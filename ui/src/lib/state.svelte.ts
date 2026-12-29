@@ -1,5 +1,6 @@
 // App-wide reactive state: session, router, toasts, live server events.
 
+import { notify } from "./notify";
 import { api, auth, ApiError } from "./api";
 import { readSse } from "./sse";
 import { browserTz } from "./time";
@@ -157,9 +158,7 @@ function onServerEvent(ev: ServerEvent): void {
       const when = new Intl.DateTimeFormat(undefined, { timeZone: tz(), hour: "numeric", minute: "2-digit" }).format(new Date(ev.at));
       const text = `${ev.summary} — ${ev.kind === "task" ? "due" : "starts"} ${when}${ev.location ? ` · ${ev.location}` : ""}`;
       toast(text, "reminder", 0);
-      if ("Notification" in window && Notification.permission === "granted") {
-        new Notification(ev.summary, { body: text, tag: `${ev.item_id}:${ev.occurrence}` });
-      }
+      notify(ev.summary, text, `${ev.item_id}:${ev.occurrence}`);
       break;
     }
   }

@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["local-embed"]
+# Built-in embedding model; build with --no-default-features for a smaller binary without it.
+local-embed = ["torg-core/local-embed", "torg-server/local-embed"]
+
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
@@ -13,8 +18,8 @@ jiff = "1.1.1"
 serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1.55.1", features = ["full"] }
 toml = "1.2.3"
-torg-core = { version = "0.1.0", path = "../../crates/core" }
+torg-core = { version = "0.1.0", path = "../../crates/core", default-features = false }
 torg-providers = { version = "0.1.0", path = "../../crates/providers" }
-torg-server = { version = "0.1.0", path = "../../crates/server" }
+torg-server = { version = "0.1.0", path = "../../crates/server", default-features = false }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

@@ -25,6 +25,8 @@ python3 ui/e2e/fake_model.py 7733 > $D/fake.log 2>&1 &
 echo $! > $D/fake.pid
 B=(./target/debug/t-org-server --data-dir "$D")
 export RUST_LOG=warn
+# Downloaded models are shared between runs.
+export T_ORG_MODELS_DIR="$PWD/target/models"
 echo 'adminpass123' | "${B[@]}" user add admin --admin --password-stdin >/dev/null
 echo 'bobpass1234' | "${B[@]}" user add bob --display-name "Bob Example" --password-stdin >/dev/null
 "${B[@]}" provider add --name Basalt --base-url "${MODEL_URL:-http://localhost:8080}" --model "${MODEL:-muse-glimmer}" >/dev/null

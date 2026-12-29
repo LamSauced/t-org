@@ -13,7 +13,7 @@ struct Assets;
 /// Strict policy: only our own scripts/styles/connections; no framing.
 /// (`style-src 'unsafe-inline'` covers style attributes Svelte sets.)
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
-                   font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; \
+                   font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; \
                    base-uri 'none'; form-action 'self'; object-src 'none'";
 
 fn security_headers(h: &mut HeaderMap) {

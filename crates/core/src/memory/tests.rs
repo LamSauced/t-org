@@ -11,6 +11,7 @@ use crate::chat::NewConversation;
 use crate::notes::NoteInput;
 use crate::testutil::{self, login};
 use crate::{AdminCtx, Role};
+use sha2::Digest;
 
 const DIMS: usize = 64;
 
@@ -454,4 +455,115 @@ async fn many_tools_are_narrowed_to_relevant_ones() {
         core.select_tools(specs.clone(), None, &used).await.len(),
         specs.len()
     );
+}
+
+/// Built-in model, from files already on disk (T_ORG_TEST_GGUF / T_ORG_TEST_TOKENIZER,
+/// defaulting to a local Qwen3-Embedding-0.6B Q8 GGUF), so tests never download 640 MB.
+#[cfg(feature = "local-embed")]
+#[tokio::test]
+async fn builtin_model_from_local_files() {
+    let gguf = std::env::var("T_ORG_TEST_GGUF").unwrap_or_else(|_| {
+        format!(
+            "{}/Downloads/Qwen3-Embedding-0.6B.Q8_0.gguf",
+            std::env::var("HOME").unwrap_or_default()
+        )
+    });
+    let tok = std::env::var("T_ORG_TEST_TOKENIZER").unwrap_or_else(|_| {
+        format!(
+            "{}/../../target/test-models/Qwen3-Embedding-0.6B-tokenizer.json",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    });
+    if !std::path::Path::new(&gguf).is_file() || !std::path::Path::new(&tok).is_file() {
+        eprintln!("SKIPPED: no local model files ({gguf}, {tok})");
+        return;
+    }
+    let core = testutil::core().await;
+    let op = AdminCtx::local_operator();
+    // Default mode, nothing downloaded: keyword search only, and the reason is reported.
+    let s = core.embedding_settings(&op).await.unwrap();
+    assert_eq!(
+        (s.mode.as_str(), s.builtin_download.state),
+        ("builtin", "missing")
+    );
+    assert!(
+        s.query_prefix.starts_with("Instruct:"),
+        "Qwen3 instruction is the built-in default"
+    );
+    let err = core.test_embedding(&op).await.err().unwrap();
+    assert!(err.to_string().contains("isn't downloaded yet"), "{err}");
+
+    let s = core
+        .set_embedding_settings(
+            &op,
+            EmbeddingInput {
+                gguf_path: Some(gguf),
+                tokenizer_path: Some(tok),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(s.builtin_loaded, "{s:?}");
+    assert_eq!(core.test_embedding(&op).await.unwrap(), 1024);
+
+    let alice = login(&core, "alice", Role::User).await;
+    note(&core, &alice, "Wifi", "home network password: tangerine-42").await;
+    note(
+        &core,
+        &alice,
+        "Passport",
+        "renew before the trip to Japan in April",
+    )
+    .await;
+    index(&core).await;
+    let hits = core
+        .memory_search(&alice, "travel documents", 2, None)
+        .await
+        .unwrap();
+    assert_eq!(hits[0].title, "Note \"Passport\"", "{hits:?}");
+    eprintln!(
+        "built-in similarities: {:?}",
+        hits.iter()
+            .map(|h| (h.title.clone(), h.similarity))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn downloads_are_verified_before_use() {
+    let app = axum::Router::new().route(
+        "/model.bin",
+        axum::routing::get(|| async { "not the model you were promised" }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let core = testutil::core().await;
+    let url = format!("http://{addr}/model.bin");
+    let body = "not the model you were promised";
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("model.bin");
+    let wrong = builtin::FileSpec {
+        file: "model.bin",
+        url: &url,
+        sha256: &"0".repeat(64),
+        size: body.len() as u64,
+    };
+    let err = core.download_file(&wrong, &dest, 0).await.err().unwrap();
+    assert!(err.to_string().contains("failed verification"), "{err}");
+    assert!(
+        !dest.exists() && !dest.with_extension("part").exists(),
+        "nothing left behind"
+    );
+    let sha: String = sha2::Sha256::digest(body.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let right = builtin::FileSpec {
+        sha256: &sha,
+        ..wrong
+    };
+    core.download_file(&right, &dest, 0).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), body);
 }

@@ -41,6 +41,8 @@ pub struct CoreConfig {
     /// Operator switch (`--allow-commands`): lets admins add stdio MCP servers
     /// and shell tools, which run programs on this machine.
     pub allow_commands: bool,
+    /// Where downloaded models live. Default: `models/` next to the database.
+    pub models_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for CoreConfig {
@@ -49,6 +51,7 @@ impl Default for CoreConfig {
             session_ttl: jiff::SignedDuration::from_hours(24 * 90),
             invite_ttl: jiff::SignedDuration::from_hours(24 * 7),
             allow_commands: false,
+            models_dir: None,
         }
     }
 }
@@ -71,6 +74,7 @@ struct CoreInner {
     mcp: mcp::McpManager,
     /// Memory indexer state.
     memory: memory::State,
+    models_dir: std::path::PathBuf,
     /// OAuth sign-ins in progress, by `state`.
     oauth_pending: std::sync::Mutex<std::collections::HashMap<String, sync::PendingAuth>>,
     /// Tests: use this model client instead of building one from the profile.
@@ -84,6 +88,13 @@ impl Core {
         secrets: SecretBox,
         config: CoreConfig,
     ) -> Result<Self> {
+        let models_dir = config.models_dir.clone().unwrap_or_else(|| {
+            db_path
+                .as_ref()
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("models")
+        });
         let db = Db::open(db_path).await?;
         Ok(Self {
             inner: Arc::new(CoreInner {
@@ -96,6 +107,7 @@ impl Core {
                 oauth_pending: Default::default(),
                 mcp: Default::default(),
                 memory: Default::default(),
+                models_dir,
                 #[cfg(test)]
                 test_provider: Default::default(),
             }),
@@ -112,6 +124,11 @@ impl Core {
 
     pub fn config(&self) -> &CoreConfig {
         &self.inner.config
+    }
+
+    /// Where downloaded models are stored.
+    pub fn models_dir(&self) -> &Path {
+        &self.inner.models_dir
     }
 }
 

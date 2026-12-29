@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["local-embed"]
+# Built-in embedding model (Qwen3-Embedding GGUF, run in-process on the CPU).
+local-embed = ["torg-providers/local-embed"]
+
 [dependencies]
 torg-net = { version = "0.1.0", path = "../net" }
 anyhow = "1.0.105"
@@ -21,7 +26,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 thiserror = "2.0.27"
-tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util"] }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs"] }
 torg-calendar = { version = "0.1.0", path = "../calendar" }
 torg-providers = { version = "0.1.0", path = "../providers" }
 torg-sync = { version = "0.1.0", path = "../sync" }

@@ -43,7 +43,8 @@ bash e2e/server.sh          # server on :7730, Radicale :7731, MCP fixture :7732
 node e2e/smoke.mjs          # login, streamed chat with a tool call, phone layout (live model)
 node e2e/full.mjs           # calendar, tasks, notes, reminders, settings, CalDAV sync, admin invites
 node e2e/tools.mjs          # MCP servers, custom tools, approve/deny in chat (scripted model)
-node e2e/memory.mjs         # embedding setup, index, recall in chat (live: Basalt + EMBED_URL, default :8081)
+node e2e/memory.mjs         # built-in embeddings (downloads ~650 MB into target/models once), index, recall in chat
+                            # (live Basalt); EMBED_MODE=server EMBED_URL=… for an embedding server
 ```
 
 Screenshots land in `e2e/out/`. `node e2e/icons.mjs` re-renders the PNG icons

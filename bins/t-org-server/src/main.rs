@@ -28,6 +28,9 @@ struct Cli {
     /// this machine as the server's user. Off unless given here or in the config file.
     #[arg(long, env = "T_ORG_ALLOW_COMMANDS", global = true)]
     allow_commands: bool,
+    /// Where downloaded models are kept. Default: <data dir>/models.
+    #[arg(long, env = "T_ORG_MODELS_DIR", global = true)]
+    models_dir: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -76,24 +79,34 @@ enum ConfigCmd {
         #[arg(long)]
         client_secret_stdin: bool,
     },
-    /// Configure the embedding model used for memory (any OpenAI-compatible
-    /// /v1/embeddings endpoint). `--base-url ""` turns it off.
+    /// Configure the embedding model used for memory. By default a built-in
+    /// model (Qwen3-Embedding-0.6B) runs inside the server; it is downloaded
+    /// (~640 MB) on first start.
     Embedding {
-        /// e.g. http://127.0.0.1:8081
+        /// "builtin" (default), "server" (an OpenAI-compatible /v1/embeddings
+        /// endpoint) or "off" (keyword search only).
+        #[arg(long, value_parser = ["builtin", "server", "off"])]
+        mode: Option<String>,
+        /// Embedding server URL, e.g. http://127.0.0.1:8081 (implies --mode server).
         #[arg(long)]
-        base_url: String,
+        base_url: Option<String>,
         #[arg(long)]
         model: Option<String>,
-        /// Text put before search queries, e.g. Qwen3-Embedding's
-        /// "Instruct: ...\nQuery: " (use --qwen3 for the recommended one).
+        /// Text put before search queries (servers; the built-in model has its own).
         #[arg(long)]
         query_prefix: Option<String>,
         /// Use the query instruction recommended for Qwen3-Embedding models.
         #[arg(long, conflicts_with = "query_prefix")]
         qwen3: bool,
-        /// Read an API key from stdin.
+        /// Read an API key for the server from stdin.
         #[arg(long)]
         api_key_stdin: bool,
+        /// Built-in model: use a Qwen3-Embedding GGUF already on disk instead of downloading.
+        #[arg(long, requires = "tokenizer")]
+        gguf: Option<PathBuf>,
+        /// Built-in model: the matching tokenizer.json.
+        #[arg(long, requires = "gguf")]
+        tokenizer: Option<PathBuf>,
     },
     /// Configure the Google OAuth client used for Google Calendar sync.
     Google {
@@ -189,6 +202,7 @@ struct FileConfig {
     session_ttl_days: Option<u32>,
     invite_ttl_hours: Option<u32>,
     allow_commands: Option<bool>,
+    models_dir: Option<PathBuf>,
 }
 
 fn project_dirs() -> Option<directories::ProjectDirs> {
@@ -208,7 +222,12 @@ fn load_file_config(explicit: Option<&Path>) -> Result<FileConfig> {
     toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-async fn open_core(data_dir: &Path, file: &FileConfig, allow_commands: bool) -> Result<Core> {
+async fn open_core(
+    data_dir: &Path,
+    file: &FileConfig,
+    allow_commands: bool,
+    models_dir: Option<PathBuf>,
+) -> Result<Core> {
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("creating {}", data_dir.display()))?;
     let secrets = match std::env::var("T_ORG_MASTER_KEY") {
@@ -217,6 +236,7 @@ async fn open_core(data_dir: &Path, file: &FileConfig, allow_commands: bool) -> 
     };
     let mut config = CoreConfig {
         allow_commands: allow_commands || file.allow_commands == Some(true),
+        models_dir: models_dir.or_else(|| file.models_dir.clone()),
         ..Default::default()
     };
     if let Some(d) = file.session_ttl_days {
@@ -259,7 +279,7 @@ async fn main() -> Result<()> {
         .or_else(|| file.data_dir.clone())
         .or_else(|| project_dirs().map(|d| d.data_dir().to_path_buf()))
         .context("could not determine a data directory; pass --data-dir")?;
-    let core = open_core(&data_dir, &file, cli.allow_commands).await?;
+    let core = open_core(&data_dir, &file, cli.allow_commands, cli.models_dir.clone()).await?;
 
     match cli.cmd.unwrap_or(Cmd::Serve(ServeArgs::default())) {
         Cmd::Serve(args) => serve(core, &data_dir, args.bind.or(file.bind)).await,
@@ -575,11 +595,14 @@ async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
             );
         }
         ConfigCmd::Embedding {
+            mode,
             base_url,
             model,
             query_prefix,
             qwen3,
             api_key_stdin,
+            gguf,
+            tokenizer,
         } => {
             let api_key = if api_key_stdin {
                 Some(read_password(true)?.0)
@@ -591,26 +614,48 @@ async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
             } else {
                 query_prefix
             };
+            let mode = mode.or_else(|| base_url.as_ref().map(|_| "server".to_owned()));
+            let path = |p: Option<PathBuf>| -> Result<Option<String>> {
+                p.map(|p| {
+                    Ok(std::fs::canonicalize(&p)
+                        .with_context(|| p.display().to_string())?
+                        .display()
+                        .to_string())
+                })
+                .transpose()
+            };
             let s = core
                 .set_embedding_settings(
                     &op,
                     torg_core::memory::EmbeddingInput {
-                        base_url: Some(base_url),
+                        mode,
+                        base_url,
                         model,
                         api_key,
                         query_prefix,
                         recall_threshold: None,
+                        gguf_path: path(gguf)?,
+                        tokenizer_path: path(tokenizer)?,
                     },
                 )
                 .await?;
-            match &s.base_url {
-                Some(u) => {
+            match s.mode.as_str() {
+                "off" => println!("embeddings turned off (memory search uses keywords only)"),
+                "server" => {
                     let dims = core.test_embedding(&op).await?;
                     println!(
-                        "embedding model at {u} answers ({dims} dimensions); the index builds in the background"
+                        "embedding server {} answers ({dims} dimensions)",
+                        s.base_url.as_deref().unwrap_or("")
                     );
                 }
-                None => println!("embeddings turned off (memory search uses keywords only)"),
+                _ => match s.builtin_download.state {
+                    "ready" => println!("built-in model {} ready", s.builtin_name),
+                    _ => println!(
+                        "built-in model {}: downloads to {} when the server starts",
+                        s.builtin_name,
+                        core.models_dir().display()
+                    ),
+                },
             }
         }
         ConfigCmd::PublicUrl { url } => {

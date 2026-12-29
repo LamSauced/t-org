@@ -373,7 +373,6 @@ impl Core {
             }
             let texts: Vec<String> = batch.iter().map(|(_, t)| t.clone()).collect();
             let vecs = model
-                .embedder
                 .embed(&texts)
                 .await
                 .map_err(|e| crate::Error::upstream(format!("embedding model: {e}")))?;
@@ -409,6 +408,9 @@ impl Core {
         tokio::time::sleep(Duration::from_secs(2)).await;
         loop {
             let mut wait = IDLE;
+            if let Err(e) = self.maintain_builtin().await {
+                tracing::warn!(error = %e, "embedding model upkeep failed");
+            }
             if let Err(e) = self.memory_reconcile().await {
                 tracing::warn!(error = %e, "memory index update failed");
             }

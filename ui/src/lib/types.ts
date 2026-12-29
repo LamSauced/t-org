@@ -229,8 +229,22 @@ export interface ChatSettings {
   recall: boolean;
 }
 
+export interface ModelDownload {
+  state: "missing" | "downloading" | "ready" | "error";
+  bytes: number;
+  total: number;
+  error: string | null;
+}
+
+export type EmbeddingMode = "builtin" | "server" | "off";
+
 export interface EmbeddingSettings {
-  configured: boolean;
+  mode: EmbeddingMode;
+  builtin_available: boolean;
+  builtin_name: string;
+  builtin_download: ModelDownload;
+  builtin_loaded: boolean;
+  gguf_path: string | null;
   base_url: string | null;
   model: string | null;
   has_api_key: boolean;
@@ -240,6 +254,8 @@ export interface EmbeddingSettings {
 
 export interface MemoryStatus {
   configured: boolean;
+  mode: EmbeddingMode;
+  builtin_download: ModelDownload | null;
   chunks: number;
   embedded: number;
   pending: number;

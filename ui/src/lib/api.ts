@@ -182,7 +182,14 @@ export const api = {
 
   // admin
   embeddingSettings: () => json<T.EmbeddingSettings>("GET", "/api/admin/embedding"),
-  setEmbeddingSettings: (b: { base_url?: string; model?: string; api_key?: string; query_prefix?: string; recall_threshold?: number }) =>
+  setEmbeddingSettings: (b: {
+    mode?: T.EmbeddingMode;
+    base_url?: string;
+    model?: string;
+    api_key?: string;
+    query_prefix?: string;
+    recall_threshold?: number;
+  }) =>
     json<T.EmbeddingSettings>("PUT", "/api/admin/embedding", b),
   testEmbedding: () => json<{ dims: number; ms: number }>("POST", "/api/admin/embedding/test"),
   memoryStatus: () => json<T.MemoryStatus>("GET", "/api/admin/memory"),

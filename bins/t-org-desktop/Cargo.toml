@@ -1,0 +1,35 @@
+[package]
+name = "t-org-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "t-org desktop app: hosts a t-org server on this computer or connects to one."
+
+[lib]
+name = "t_org_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["local-embed"]
+local-embed = ["torg-core/local-embed", "torg-server/local-embed"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = ["tray-icon", "dynamic-acl"] }
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = "2.5.5"
+torg-core = { version = "0.1.0", path = "../../crates/core", default-features = false }
+torg-server = { version = "0.1.0", path = "../../crates/server", default-features = false }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
+anyhow = "1.0.105"

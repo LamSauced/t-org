@@ -3,6 +3,7 @@
   import Icon from "../components/Icon.svelte";
   import MessageView from "../components/MessageView.svelte";
   import { api, ApiError } from "../lib/api";
+  import { notify } from "../lib/notify";
   import { readSse } from "../lib/sse";
   import { fail, navigate, router } from "../lib/state.svelte";
   import { fmtRelative } from "../lib/time";
@@ -131,9 +132,7 @@
       case "approval_required": {
         const { type: _, ...req } = ev;
         approvals = new Map(approvals).set(req.call_id, req);
-        if (document.hidden && "Notification" in window && Notification.permission === "granted") {
-          new Notification("t-org needs your OK", { body: req.title, tag: `approval:${req.call_id}` });
-        }
+        if (document.hidden || !document.hasFocus()) notify("t-org needs your OK", req.title, `approval:${req.call_id}`);
         break;
       }
       case "approval_resolved": {

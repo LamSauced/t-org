@@ -6,6 +6,8 @@ use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 pub mod embed;
+#[cfg(feature = "local-embed")]
+pub mod local_embed;
 mod openai;
 mod sse;
 

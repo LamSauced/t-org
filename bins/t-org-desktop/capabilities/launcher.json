@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "launcher",
+  "description": "The bundled launcher page: choose this computer or a server, first-run setup.",
+  "windows": ["main"],
+  "local": true,
+  "permissions": [
+    "core:default",
+    "allow-get-state",
+    "allow-start-host",
+    "allow-create-admin",
+    "allow-connect",
+    "allow-open-app",
+    "allow-set-autostart"
+  ]
+}

@@ -1,7 +1,9 @@
-// Memory (M6) against e2e/server.sh with live models: Basalt (chat) and an
-// embedding server (EMBED_URL, default http://127.0.0.1:8081, e.g. Qwen3-Embedding).
+// Memory (M6) against e2e/server.sh with live models: Basalt (chat) and, by
+// default, the built-in embedding model (downloaded into target/models once).
+// EMBED_MODE=server uses an embedding server instead (EMBED_URL, default :8081).
 import { BASE, check, launch, login, newPage, problems, shot } from "./lib.mjs";
 
+const EMBED_MODE = process.env.EMBED_MODE ?? "builtin";
 const EMBED_URL = process.env.EMBED_URL ?? "http://127.0.0.1:8081";
 const token = async (u, p) =>
   (await (await fetch(`${BASE}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: u, password: p }) })).json()).token;
@@ -26,15 +28,22 @@ try {
   ap.on("dialog", (d) => d.accept());
   await login(ap, "admin", "adminpass123");
   await ap.goto(`${BASE}/#/admin/memory`);
-  await ap.getByRole("heading", { name: "Memory (embedding model)" }).waitFor();
-  check(await ap.getByText("keyword search only").isVisible(), "without a model, keyword search only");
-  await ap.getByLabel("Server URL").fill(EMBED_URL);
-  await ap.getByRole("button", { name: "Use the Qwen3-Embedding instruction" }).click();
-  await ap.getByRole("button", { name: "Save" }).click();
-  await ap.locator(".toast", { hasText: "Embedding model saved" }).waitFor({ timeout: 30_000 });
+  await ap.getByRole("heading", { name: "Memory", exact: true }).waitFor();
+  check(await ap.getByLabel(/Built-in/).isChecked(), "the built-in model is the default");
+  if (EMBED_MODE === "server") {
+    await ap.getByLabel(/Embedding server/).check();
+    await ap.getByLabel("Server URL").fill(EMBED_URL);
+    await ap.getByRole("button", { name: "Qwen3-Embedding" }).click();
+    await ap.getByRole("button", { name: "Save" }).click();
+    await ap.locator(".toast", { hasText: "Saved" }).waitFor({ timeout: 30_000 });
+  } else {
+    // Downloads on first start (cached in target/models afterwards).
+    await ap.getByText(/ready/).first().waitFor({ timeout: 900_000 });
+  }
+  await ap.getByRole("button", { name: "Test" }).waitFor({ timeout: 60_000 });
   await ap.getByRole("button", { name: "Test" }).click();
   await ap.locator(".toast", { hasText: /answers: \d+ dimensions/ }).waitFor({ timeout: 30_000 });
-  check(true, "admin configured and tested the embedding model");
+  check(true, `embedding model (${EMBED_MODE}) answers`);
   // Wait for the index to catch up.
   let st;
   for (let i = 0; i < 120; i++) {
