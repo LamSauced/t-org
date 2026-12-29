@@ -12,6 +12,8 @@ use torg_providers::{ToolCall, ToolSpec};
 use crate::Core;
 use crate::auth::UserCtx;
 
+mod organizer;
+
 /// Max size of a tool result handed back to the model.
 const MAX_RESULT_BYTES: usize = 32 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -38,6 +40,7 @@ impl ToolRegistry {
     pub fn builtin() -> Self {
         let mut r = Self::default();
         r.register(Arc::new(GetCurrentTime));
+        organizer::register(&mut r);
         r
     }
 

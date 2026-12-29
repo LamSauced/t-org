@@ -29,6 +29,15 @@ pub struct ChatSettings {
 }
 
 impl ChatSettings {
+    /// IANA name of the user's zone (falls back to the server's zone, then UTC).
+    pub fn tz_name(&self) -> String {
+        self.timezone
+            .clone()
+            .filter(|n| jiff::tz::TimeZone::get(n).is_ok())
+            .or_else(|| jiff::tz::TimeZone::system().iana_name().map(str::to_owned))
+            .unwrap_or_else(|| "UTC".into())
+    }
+
     pub fn tz(&self) -> jiff::tz::TimeZone {
         self.timezone
             .as_deref()

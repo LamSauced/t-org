@@ -2,12 +2,15 @@
 
 pub mod agent;
 pub mod auth;
+pub mod calendar;
 pub mod chat;
 pub mod crypto;
 pub mod db;
 mod error;
 pub mod invites;
+pub mod notes;
 pub mod profiles;
+pub mod reminders;
 pub mod sessions;
 pub mod settings;
 pub mod tools;
@@ -20,6 +23,7 @@ pub use auth::{AdminCtx, Role, UserCtx};
 pub use crypto::SecretBox;
 pub use db::Db;
 pub use error::{Error, Result};
+pub use torg_calendar as cal;
 pub use torg_providers as providers;
 
 #[derive(Debug, Clone)]
@@ -50,6 +54,7 @@ struct CoreInner {
     secrets: SecretBox,
     config: CoreConfig,
     turns: agent::ActiveTurns,
+    bus: reminders::Bus,
     /// Tests: use this model client instead of building one from the profile.
     #[cfg(test)]
     test_provider: std::sync::Mutex<Option<Arc<dyn torg_providers::ChatProvider>>>,
@@ -68,6 +73,7 @@ impl Core {
                 secrets,
                 config,
                 turns: Default::default(),
+                bus: reminders::new_bus(),
                 #[cfg(test)]
                 test_provider: Default::default(),
             }),

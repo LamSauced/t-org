@@ -25,7 +25,8 @@ A lightweight, self-hostable organizer/assistant. A **main model** (chat + tool 
 | Auth | `argon2` passwords, opaque session tokens | Multi-user, per-device revocation |
 | Secrets | `chacha20poly1305` envelope encryption | API keys / OAuth tokens encrypted at rest |
 | Local embeddings | `fastembed` (ONNX Runtime), feature `local-embed` | Optional; model downloaded on first use |
-| Calendar sync | `reqwest` + `quick-xml` (CalDAV), iCalendar parsing + RRULE expansion | Google / Microsoft / generic CalDAV. **M2 TODO:** `icalendar`/`rrule` crates depend on chrono — check for jiff-based alternatives or write a focused RRULE expander on jiff |
+| Calendar | own iCalendar parser (`crates/calendar`), `occur` =0.2.1 for RRULE expansion | Chosen after differential testing vs python-dateutil (docs/dependencies.md) |
+| Calendar sync | `reqwest` + `quick-xml` (CalDAV) | Google / Microsoft / generic CalDAV |
 
 ## Repository layout
 
@@ -152,7 +153,7 @@ OAuth for a self-hosted app:
 - `CRUD /api/admin/users`, `/api/admin/invites`, `/api/admin/settings` (admin only).
 - `CRUD /api/sync/accounts`, `POST /api/sync/accounts/:id/run`, `GET /api/sync/oauth/start|callback`, `GET /api/sync/conflicts`.
 - `GET/POST /api/conversations`, `GET /api/conversations/:id/messages`
-- `POST /api/conversations/:id/messages` — SSE stream of agent events (text, reasoning, tool calls, stored messages, done/error). Chose SSE-over-POST over WebSocket: works with normal bearer auth, through proxies, and with `fetch` streaming on iOS Safari/Tauri. A separate `GET /api/events` SSE channel will carry reminders/notifications (M2).
+- `POST /api/conversations/:id/messages` — SSE stream of agent events (text, reasoning, tool calls, stored messages, done/error). Chose SSE-over-POST over WebSocket: works with normal bearer auth, through proxies, and with `fetch` streaming on iOS Safari/Tauri. `GET /api/stream` (SSE) carries reminders and change notifications.
 - `CRUD /api/events`, `/api/tasks`, `/api/notes`
 - `CRUD /api/providers`, `/api/tools/custom`, `/api/mcp/servers` (+ `/restart`, `/tools`)
 - `GET /api/health`, `GET /` → embedded UI (`rust-embed`).
@@ -186,8 +187,12 @@ Responsive from the start (mobile layout = same app). Connection layer abstracts
 - CLI `provider add/list`. Verified live against Basalt (tool call, multi-turn history, cancel, disconnect). 47 tests; release binary 12.4 MB.
 - Follow-ups: per-user access lists and usage limits for shared providers; admin switch to disable personal providers (a user-supplied base URL makes the server issue requests to that address — SSRF risk on shared servers); context-window-aware history trimming (M6).
 
-**M2 – Organizer**
-- iCalendar-shaped calendar/tasks/notes models + REST + built-in tools; reminder scheduler; ICS import/export.
+**M2 – Organizer** ✅ done (2026-12-29)
+- New `crates/calendar`: own iCalendar parser/writer (lossless for unknown properties, bounded input), `When` time model (all-day / zoned / floating; RFC 9557-style strings), Windows→IANA TZIDs via vendored CLDR data, recurrence via `occur` (pinned, wrapped, libical preset, step budget; see docs/dependencies.md), VEVENT/VTODO model.
+- Core: calendars, events (series + single-instance edits/deletes as RECURRENCE-ID overrides / EXDATEs), tasks, notes, ICS import (idempotent by UID) / export, reminder scheduler (fires once per instance, survives restarts, 30-min catch-up), per-user event bus.
+- API: `/api/calendars` (+ `/ics` import/export), `/api/events` (`?from&to`, `?occurrence=`), `/api/tasks`, `/api/notes`, `GET /api/stream` (SSE: reminders + change notifications). Agent tools: 12 calendar/task/note tools.
+- Tests: 77 (incl. 440-case recurrence conformance vs python-dateutil). Verified live with Basalt: agent created events/series, moved one instance, created task + note; reminder delivered on the stream 6 s after trigger. Release binary 14.4 MB.
+- Known limits / follow-ups: export writes IANA TZIDs without VTIMEZONE blocks (most clients accept; revisit for CalDAV in M3); recurring tasks can't be completed per instance; reminders are DISPLAY-only (other VALARM properties are not preserved); THISANDFUTURE edits unsupported; RDATE periods keep only their start; reminders missed during >30 min of downtime are skipped; destructive agent actions run without confirmation until M5.
 
 **M3 – Calendar sync**
 - Sync engine (outbox, etags, cursors, conflicts) + CalDAV connector first (testable against a local Radicale in CI).

@@ -1,0 +1,46 @@
+# Dependency notes
+
+Decisions about dependencies that need more than a line in `Cargo.toml`.
+Run `cargo deny check` before adding or upgrading crates (config: `deny.toml`).
+
+## `occur` — recurrence expansion (RFC 5545 RRULE/RDATE/EXDATE)
+
+**Pinned:** `occur = "=0.2.1"` in `crates/calendar/Cargo.toml`.
+**Chosen over:** `jiff-rrule` (silently returned zero instances for sparse rules
+instead of erroring; elapsed-time stepping for sub-daily rules across DST, unlike
+libical/dateutil) and `rrule` (built on `chrono`, which is flagged unmaintained).
+Evaluation (2026-12-28): 40/40 curated edge cases and 204 of 215 random
+disagreements resolved in `occur`'s favour against python-dateutil; 0 panics /
+0 hangs on 20k random and 21 hostile rules; `forbid(unsafe_code)`; no file,
+network, process or environment access; deps are only `jiff` + `jiff-tzdb`.
+
+| Risk | Mitigation |
+|---|---|
+| Young project (first release 2026-12-02), single maintainer, pre-1.0 API | Exact version pin. Only `crates/calendar/src/recurrence.rs` imports `occur`, so a replacement or fork touches one file. |
+| Upgrades could change results | `crates/calendar/tests/recurrence_conformance.rs` checks 440 cases (curated + seeded random) against expected output from python-dateutil (`tools/gen_recurrence_fixtures.py`). Any intentional difference must be listed in `KNOWN_DIVERGENCES` with a reason. |
+| Strict-RFC default differs from other calendar apps (DTSTART always counted) | The wrapper always applies `Compat::libical()` (Apple Calendar's behaviour; also matches Google/dateutil and tolerates Google's empty rule parts). |
+| Untrusted rules (imported calendars, model output) could be expensive | Every expansion runs with a step budget (`STEP_BUDGET = 500_000`); exhaustion is reported as `RecurrenceError::TooComplex`, never as an empty or truncated result. Results are capped at `MAX_INSTANCES`. RRULE text with line breaks is rejected before it reaches `occur`. |
+| `#[non_exhaustive]` enums may grow | Unknown `Occurrence` kinds become an explicit error. |
+| Bundled tz database (`jiff/tzdb-bundle-always` via `occur`'s default features) | Consistent zone rules on every platform, but zone updates arrive by updating `jiff-tzdb`; bump it with routine dependency updates. |
+| Open upstream issue: "parsing rule without time component fails" (candavere/occur) | Our all-day rules always carry `VALUE=DATE`, which works (covered by tests). Re-check when upgrading. |
+
+**Upgrade checklist:** read the occur CHANGELOG → bump the pin → `cargo test -p torg-calendar`
+(conformance suite) → `cargo deny check` → update this section.
+
+## CLDR `windowsZones.xml` — Windows → IANA time zone names
+
+Vendored at `crates/calendar/data/windowsZones.xml` (Unicode CLDR, Unicode License v3);
+`tools/gen_windows_zones.py` generates `crates/calendar/src/windows_zones.rs`.
+Outlook/Exchange write TZIDs like `Pacific Standard Time`; a unit test checks every
+mapped zone exists. Refresh occasionally from
+`https://github.com/unicode-org/cldr/blob/main/common/supplemental/windowsZones.xml`.
+
+## TLS: `reqwest` + rustls with `aws-lc-rs`
+
+rustls deprecated its `ring` provider (no post-quantum key exchange). `aws-lc-rs`
+builds with the plain `cc` toolchain here; Windows uses prebuilt NASM objects.
+
+## Time: `jiff`, not `chrono`
+
+`chrono` is flagged unmaintained (RUSTSEC-2026-0543). Do not add crates that pull it
+in without a reason recorded here.
