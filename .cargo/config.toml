@@ -1,5 +1,9 @@
-# Faster linking on Linux dev machines (requires `mold` + `clang`).
-# CI / other machines without mold: delete this file or set CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="".
+# Linux builds link through scripts/linker.sh, which uses mold when available
+# and otherwise falls back to rustc's default (rust-lld or system ld). Set T_ORG_NO_MOLD=1 to opt out.
+# (Relative linker paths resolve against the directory containing `.cargo/`.)
+# Windows/macOS builds are unaffected.
 [target.x86_64-unknown-linux-gnu]
-linker = "clang"
-rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+linker = "scripts/linker.sh"
+
+[target.aarch64-unknown-linux-gnu]
+linker = "scripts/linker.sh"

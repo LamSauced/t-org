@@ -17,6 +17,7 @@ A lightweight, self-hostable organizer/assistant. A **main model** (chat + tool 
 | Storage | `rusqlite` (bundled SQLite) + `sqlite-vec`; own small pool (1 writer + readers, WAL) | Single file for data + vectors; no pool crate lagging rusqlite versions |
 | Time | `jiff` | `chrono` is flagged unmaintained (RUSTSEC-2026-0543); jiff has a proper tz database |
 | UI | Svelte 5 + Vite SPA, PWA manifest | One UI for all clients, tiny bundle |
+| HTTP client / TLS | `reqwest` 0.13 + rustls with `aws-lc-rs` (OS trust store via platform verifier) | rustls deprecated its `ring` backend (no post-quantum); aws-lc builds with plain `cc` here |
 | Desktop | Tauri 2 | OS webview → ~5–15 MB installers |
 | Android | Tauri 2 mobile target | Same UI, produces APK |
 | iOS | PWA served by the server | No App Store needed |
@@ -95,7 +96,7 @@ trait Tool { fn spec(&self) -> ToolSpec /* name, description, JSON schema */; as
 ```
 Sources merged into one registry:
 - **Built-in:** `calendar.*`, `tasks.*`, `notes.*`, `memory.search`, `time.now`.
-- **MCP:** each configured server's tools, namespaced `mcp.<server>.<tool>`.
+- **MCP:** each configured server's tools, namespaced `mcp__<server>__<tool>` (OpenAI-compatible APIs only allow `[a-zA-Z0-9_-]` in tool names, so no dots; built-ins use names like `calendar_create_event`).
   - *Global* MCP servers (admin): may be stdio (spawned on the host) or HTTP; admin chooses which users get them.
   - *Personal* MCP servers (user): **HTTP/remote only** — users can't spawn processes on the host. Per-user credentials/headers.
 - **Custom:** user-defined in the GUI — types: `http` (method/url/headers templated from args; any user), `shell` (command template; **admin only**, off by default), `script` (later: WASM sandbox, safe for all users).
@@ -151,7 +152,7 @@ OAuth for a self-hosted app:
 - `CRUD /api/admin/users`, `/api/admin/invites`, `/api/admin/settings` (admin only).
 - `CRUD /api/sync/accounts`, `POST /api/sync/accounts/:id/run`, `GET /api/sync/oauth/start|callback`, `GET /api/sync/conflicts`.
 - `GET/POST /api/conversations`, `GET /api/conversations/:id/messages`
-- `WS /api/chat` — streaming tokens, tool-call events, confirmation requests.
+- `POST /api/conversations/:id/messages` — SSE stream of agent events (text, reasoning, tool calls, stored messages, done/error). Chose SSE-over-POST over WebSocket: works with normal bearer auth, through proxies, and with `fetch` streaming on iOS Safari/Tauri. A separate `GET /api/events` SSE channel will carry reminders/notifications (M2).
 - `CRUD /api/events`, `/api/tasks`, `/api/notes`
 - `CRUD /api/providers`, `/api/tools/custom`, `/api/mcp/servers` (+ `/restart`, `/tools`)
 - `GET /api/health`, `GET /` → embedded UI (`rust-embed`).
@@ -166,7 +167,7 @@ Responsive from the start (mobile layout = same app). Connection layer abstracts
 
 ## Size budget
 
-- Headless binary: < 20 MB (without local-embedding feature).
+- Headless binary: < 20 MB (without local-embedding feature). Currently 12.4 MB (M1).
 - Desktop installer: < 20 MB.
 - UI bundle: < 300 KB gzipped.
 - Idle RAM (server): < 50 MB (excluding local models).
@@ -178,9 +179,12 @@ Responsive from the start (mobile layout = same app). Connection layer abstracts
 - Users, roles, sessions, invites, `UserCtx`/`AdminCtx`-scoped operations, secret encryption, admin CLI, login rate limiting.
 - 22 tests (incl. cross-user isolation over the API), clippy + cargo-deny clean, release binary 5.9 MB.
 
-**M1 – Headless chat**
-- OpenAI-compatible provider (streaming + tool calls), agent loop, `/api/chat` WS.
-- Shared vs personal provider profiles. Test against Ollama locally.
+**M1 – Headless chat** ✅ done (2026-12-29)
+- `crates/providers`: OpenAI-compatible streaming client (own SSE parser, tool-call reassembly, `reasoning_content`/`reasoning` split out), tested against a captured Basalt stream.
+- Provider profiles (shared/personal, encrypted keys), per-user chat settings (model, reasoning effort, system prompt, timezone), conversations + messages, agent loop (max 10 model calls/turn), tool registry with `get_current_time`.
+- Chat streams as SSE from `POST /api/conversations/{id}/messages`; turns keep running and saving if the client disconnects; `POST .../cancel`; one turn per conversation at a time.
+- CLI `provider add/list`. Verified live against Basalt (tool call, multi-turn history, cancel, disconnect). 47 tests; release binary 12.4 MB.
+- Follow-ups: per-user access lists and usage limits for shared providers; admin switch to disable personal providers (a user-supplied base URL makes the server issue requests to that address — SSRF risk on shared servers); context-window-aware history trimming (M6).
 
 **M2 – Organizer**
 - iCalendar-shaped calendar/tasks/notes models + REST + built-in tools; reminder scheduler; ICS import/export.

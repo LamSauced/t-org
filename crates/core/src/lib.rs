@@ -1,11 +1,16 @@
 //! t-org core: domain logic and storage, independent of HTTP and UI.
 
+pub mod agent;
 pub mod auth;
+pub mod chat;
 pub mod crypto;
 pub mod db;
 mod error;
 pub mod invites;
+pub mod profiles;
 pub mod sessions;
+pub mod settings;
+pub mod tools;
 pub mod users;
 
 use std::path::Path;
@@ -15,6 +20,7 @@ pub use auth::{AdminCtx, Role, UserCtx};
 pub use crypto::SecretBox;
 pub use db::Db;
 pub use error::{Error, Result};
+pub use torg_providers as providers;
 
 #[derive(Debug, Clone)]
 pub struct CoreConfig {
@@ -43,6 +49,10 @@ struct CoreInner {
     db: Db,
     secrets: SecretBox,
     config: CoreConfig,
+    turns: agent::ActiveTurns,
+    /// Tests: use this model client instead of building one from the profile.
+    #[cfg(test)]
+    test_provider: std::sync::Mutex<Option<Arc<dyn torg_providers::ChatProvider>>>,
 }
 
 impl Core {
@@ -57,6 +67,9 @@ impl Core {
                 db,
                 secrets,
                 config,
+                turns: Default::default(),
+                #[cfg(test)]
+                test_provider: Default::default(),
             }),
         })
     }
@@ -100,5 +113,28 @@ pub(crate) mod testutil {
         .await
         .unwrap();
         TestCore { core, _dir: dir }
+    }
+
+    /// Create a user and return an authenticated context for them.
+    pub async fn login(core: &Core, name: &str, role: Role) -> UserCtx {
+        core.create_user(
+            &AdminCtx::local_operator(),
+            users::NewUser {
+                username: name.into(),
+                display_name: None,
+                password: "password123".into(),
+                role,
+            },
+        )
+        .await
+        .unwrap();
+        let res = core.login(name, "password123".into(), None).await.unwrap();
+        core.authenticate(&res.token).await.unwrap().unwrap()
+    }
+
+    impl TestCore {
+        pub fn set_provider(&self, p: Arc<dyn torg_providers::ChatProvider>) {
+            *self.core.inner.test_provider.lock().unwrap() = Some(p);
+        }
     }
 }

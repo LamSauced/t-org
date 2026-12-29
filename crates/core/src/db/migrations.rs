@@ -5,7 +5,10 @@ use rusqlite::Connection;
 use crate::{Error, Result};
 
 /// Append new migrations to the end; never edit or reorder shipped ones.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_init.sql"),
+    include_str!("migrations/0002_chat.sql"),
+];
 
 pub(super) fn run(conn: &mut Connection) -> Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;

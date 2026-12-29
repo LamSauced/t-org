@@ -42,6 +42,32 @@ enum Cmd {
         #[command(subcommand)]
         cmd: InviteCmd,
     },
+    /// Manage shared model providers (usable by every user).
+    Provider {
+        #[command(subcommand)]
+        cmd: ProviderCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProviderCmd {
+    /// Add a shared OpenAI-compatible provider.
+    Add {
+        /// Display name, e.g. "Basalt".
+        #[arg(long)]
+        name: String,
+        /// Server URL, e.g. http://localhost:8080 (/v1 is added if no path is given).
+        #[arg(long)]
+        base_url: String,
+        /// Default model id; users who haven't picked a model use this.
+        #[arg(long)]
+        model: Option<String>,
+        /// Read an API key from stdin.
+        #[arg(long)]
+        api_key_stdin: bool,
+    },
+    /// List shared providers.
+    List,
 }
 
 #[derive(Args, Default)]
@@ -179,6 +205,7 @@ async fn main() -> Result<()> {
         Cmd::Serve(args) => serve(core, &data_dir, args.bind.or(file.bind)).await,
         Cmd::User { cmd } => user_cmd(&core, cmd).await,
         Cmd::Invite { cmd } => invite_cmd(&core, cmd).await,
+        Cmd::Provider { cmd } => provider_cmd(&core, cmd).await,
     }
 }
 
@@ -252,9 +279,9 @@ async fn user_cmd(core: &Core, cmd: UserCmd) -> Result<()> {
                 )
                 .await?;
             println!(
-                "created {} user {:?} ({})",
-                role.as_str(),
+                "created user {:?} (role: {}, id: {})",
                 user.username,
+                role.as_str(),
                 user.id
             );
             if generated {
@@ -374,6 +401,69 @@ async fn invite_cmd(core: &Core, cmd: InviteCmd) -> Result<()> {
                 invite.expires_at
             );
             println!("{code}");
+        }
+    }
+    Ok(())
+}
+
+async fn provider_cmd(core: &Core, cmd: ProviderCmd) -> Result<()> {
+    let op = AdminCtx::local_operator();
+    match cmd {
+        ProviderCmd::Add {
+            name,
+            base_url,
+            model,
+            api_key_stdin,
+        } => {
+            let api_key = if api_key_stdin {
+                Some(read_password(true)?.0)
+            } else {
+                None
+            };
+            let check_key = api_key.clone();
+            let p = core
+                .create_shared_provider(
+                    &op,
+                    torg_core::profiles::NewProvider {
+                        name,
+                        kind: Default::default(),
+                        base_url,
+                        api_key,
+                        default_model: model,
+                        shared: true,
+                    },
+                )
+                .await?;
+            println!(
+                "added shared provider {:?} ({}) -> {}",
+                p.name, p.id, p.base_url
+            );
+            use torg_core::providers::ChatProvider;
+            let client = torg_core::providers::OpenAiCompat::new(&p.base_url, check_key)?;
+            match client.list_models().await {
+                Ok(models) => {
+                    let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+                    println!("reachable; models: {}", ids.join(", "));
+                    if let Some(m) = &p.default_model
+                        && !ids.contains(&m.as_str())
+                    {
+                        println!("warning: default model {m:?} is not in that list");
+                    }
+                }
+                Err(e) => println!("warning: could not list models ({e}); check the URL"),
+            }
+        }
+        ProviderCmd::List => {
+            println!("{:<20} {:<36} {:<24} URL", "NAME", "ID", "DEFAULT MODEL");
+            for p in core.list_shared_providers(&op).await? {
+                println!(
+                    "{:<20} {:<36} {:<24} {}",
+                    p.name,
+                    p.id,
+                    p.default_model.as_deref().unwrap_or("-"),
+                    p.base_url
+                );
+            }
         }
     }
     Ok(())

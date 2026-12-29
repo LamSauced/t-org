@@ -6,7 +6,9 @@ use crate::error::ApiError;
 
 mod admin;
 mod auth;
+mod chat;
 mod me;
+mod providers;
 
 pub fn api() -> Router<AppState> {
     Router::new()
@@ -18,6 +20,26 @@ pub fn api() -> Router<AppState> {
         .route("/auth/sessions/{id}", delete(auth::revoke_session))
         .route("/me", get(me::get_me).patch(me::update_me))
         .route("/me/password", post(me::change_password))
+        .route(
+            "/me/chat-settings",
+            get(providers::get_chat_settings).put(providers::put_chat_settings),
+        )
+        .route("/providers", get(providers::list).post(providers::create))
+        .route(
+            "/providers/{id}",
+            get(providers::get)
+                .patch(providers::update)
+                .delete(providers::delete),
+        )
+        .route("/providers/{id}/models", get(providers::models))
+        .route("/tools", get(providers::tools))
+        .route("/conversations", get(chat::list).post(chat::create))
+        .route(
+            "/conversations/{id}",
+            get(chat::get).patch(chat::update).delete(chat::delete),
+        )
+        .route("/conversations/{id}/messages", post(chat::send))
+        .route("/conversations/{id}/cancel", post(chat::cancel))
         .route(
             "/admin/users",
             get(admin::list_users).post(admin::create_user),

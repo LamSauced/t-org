@@ -52,6 +52,7 @@ impl IntoResponse for ApiError {
             ApiError::Core(E::Invalid(m)) | ApiError::BadRequest(m) => {
                 (StatusCode::BAD_REQUEST, "invalid", m)
             }
+            ApiError::Core(E::Upstream(m)) => (StatusCode::BAD_GATEWAY, "upstream", m),
             ApiError::TooManyRequests => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",

@@ -10,6 +10,9 @@ pub enum Error {
     Conflict(String),
     #[error("{0}")]
     Invalid(String),
+    /// The model server (or another upstream service) failed.
+    #[error("{0}")]
+    Upstream(String),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
     #[error(transparent)]
@@ -24,6 +27,9 @@ impl Error {
     }
     pub fn conflict(msg: impl Into<String>) -> Self {
         Self::Conflict(msg.into())
+    }
+    pub fn upstream(msg: impl ToString) -> Self {
+        Self::Upstream(msg.to_string())
     }
 }
 
