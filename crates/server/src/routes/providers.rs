@@ -2,7 +2,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use torg_core::profiles::{NewProvider, ProviderPatch, ProviderProfile};
-use torg_core::providers::{ModelInfo, ToolSpec};
+use torg_core::providers::ModelInfo;
 use torg_core::settings::ChatSettings;
 
 use crate::AppState;
@@ -75,9 +75,4 @@ pub async fn put_chat_settings(
     Json(req): Json<ChatSettings>,
 ) -> ApiResult<axum::Json<ChatSettings>> {
     Ok(axum::Json(s.core.set_chat_settings(&ctx, req).await?))
-}
-
-/// Tools the agent can use for this user.
-pub async fn tools(State(s): State<AppState>, Auth(ctx): Auth) -> axum::Json<Vec<ToolSpec>> {
-    axum::Json(s.core.tool_registry(&ctx).specs())
 }

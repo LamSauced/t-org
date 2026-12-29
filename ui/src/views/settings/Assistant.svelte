@@ -12,6 +12,7 @@
   let effort = $state(session.settings?.reasoning_effort ?? "");
   let timezone = $state(session.settings?.timezone ?? browserTz());
   let prompt = $state(session.settings?.system_prompt ?? "");
+  let recall = $state(session.settings?.recall ?? true);
   let busy = $state(false);
 
   const zones: string[] = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? [browserTz()];
@@ -41,6 +42,7 @@
         reasoning_effort: effort || null,
         system_prompt: prompt || null,
         timezone: timezone || null,
+        recall,
       });
       toast("Assistant settings saved");
     } catch (err) {
@@ -92,5 +94,14 @@
     <span>Custom instructions <span class="muted">(added to the assistant's system prompt)</span></span>
     <textarea bind:value={prompt} rows="4" maxlength="8000" placeholder="e.g. Keep answers short. My work hours are 9–5."></textarea>
   </label>
+  <label class="check">
+    <input type="checkbox" bind:checked={recall} />
+    Remember: bring up relevant notes, calendar items and earlier chats in replies automatically
+  </label>
+  <p class="muted small indent">Only your own data is used. Replies show what was brought up. The assistant can also search your data when you ask, either way.</p>
   <div><button class="primary" type="submit" disabled={busy}>Save</button></div>
 </form>
+
+<style>
+  .indent { margin-top: -0.4rem; padding-left: 1.6rem; }
+</style>

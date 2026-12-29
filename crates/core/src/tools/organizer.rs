@@ -12,7 +12,7 @@ use torg_calendar::{Alarm, When};
 use torg_providers::ToolSpec;
 use uuid::Uuid;
 
-use super::{Tool, ToolCx, ToolRegistry};
+use super::{Tool, ToolCx, ToolDef, ToolRegistry, ToolSource};
 use crate::calendar::{EventInput, Item, TaskInput};
 use crate::notes::NoteInput;
 
@@ -34,7 +34,12 @@ pub(super) fn register(r: &mut ToolRegistry) {
         Tool_::UpdateNote,
         Tool_::DeleteNote,
     ] {
-        r.register(Arc::new(t));
+        // Deleting is the one thing that can't be undone: ask first by default.
+        let confirm = matches!(
+            t,
+            Tool_::DeleteEvent | Tool_::DeleteTask | Tool_::DeleteNote
+        );
+        r.add(ToolDef::new(Arc::new(t), ToolSource::Builtin, confirm));
     }
 }
 

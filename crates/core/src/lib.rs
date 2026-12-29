@@ -8,6 +8,9 @@ pub mod crypto;
 pub mod db;
 mod error;
 pub mod invites;
+pub mod mcp;
+pub mod memory;
+pub mod netpolicy;
 pub mod notes;
 pub mod profiles;
 pub mod reminders;
@@ -35,6 +38,9 @@ pub struct CoreConfig {
     pub session_ttl: jiff::SignedDuration,
     /// Default validity of a newly created invite.
     pub invite_ttl: jiff::SignedDuration,
+    /// Operator switch (`--allow-commands`): lets admins add stdio MCP servers
+    /// and shell tools, which run programs on this machine.
+    pub allow_commands: bool,
 }
 
 impl Default for CoreConfig {
@@ -42,6 +48,7 @@ impl Default for CoreConfig {
         Self {
             session_ttl: jiff::SignedDuration::from_hours(24 * 90),
             invite_ttl: jiff::SignedDuration::from_hours(24 * 7),
+            allow_commands: false,
         }
     }
 }
@@ -60,6 +67,10 @@ struct CoreInner {
     bus: reminders::Bus,
     /// Sync links currently being synced (prevents overlapping runs).
     syncing: std::sync::Mutex<std::collections::HashSet<uuid::Uuid>>,
+    /// Connections to MCP servers.
+    mcp: mcp::McpManager,
+    /// Memory indexer state.
+    memory: memory::State,
     /// OAuth sign-ins in progress, by `state`.
     oauth_pending: std::sync::Mutex<std::collections::HashMap<String, sync::PendingAuth>>,
     /// Tests: use this model client instead of building one from the profile.
@@ -83,6 +94,8 @@ impl Core {
                 bus: reminders::new_bus(),
                 syncing: Default::default(),
                 oauth_pending: Default::default(),
+                mcp: Default::default(),
+                memory: Default::default(),
                 #[cfg(test)]
                 test_provider: Default::default(),
             }),
@@ -119,11 +132,15 @@ pub(crate) mod testutil {
     }
 
     pub async fn core() -> TestCore {
+        core_with(CoreConfig::default()).await
+    }
+
+    pub async fn core_with(config: CoreConfig) -> TestCore {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(
             dir.path().join("t-org.db"),
             SecretBox::from_key(&[1u8; 32]),
-            CoreConfig::default(),
+            config,
         )
         .await
         .unwrap();

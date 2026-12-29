@@ -217,3 +217,23 @@ async fn live_server_tool_call() {
         serde_json::from_str::<serde_json::Value>(&c.arguments).expect("arguments are JSON");
     }
 }
+
+/// Live check against a local embedding server (Qwen3-Embedding on :8081), if running.
+#[tokio::test]
+async fn live_embeddings_if_available() {
+    let url =
+        std::env::var("T_ORG_TEST_EMBED_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".into());
+    let e = torg_providers::Embedder::new(&url, None, "").unwrap();
+    let inputs: Vec<String> = (0..20).map(|i| format!("note number {i}")).collect();
+    match e.embed(&inputs).await {
+        Ok(v) => {
+            assert_eq!(v.len(), 20, "batched across requests, order kept");
+            let n: f32 = v[0].iter().map(|x| x * x).sum();
+            assert!((n - 1.0).abs() < 1e-3);
+            // Same text → same vector, regardless of batch position.
+            let again = e.embed(&[inputs[17].clone()]).await.unwrap();
+            assert!(torg_providers::embed::dot(&again[0], &v[17]) > 0.999);
+        }
+        Err(err) => eprintln!("SKIPPED (no embedding server at {url}): {err}"),
+    }
+}

@@ -31,14 +31,19 @@ npm run check     # svelte-check (TypeScript), warnings fail
 npm test          # unit tests (SSE parser, date math, markdown sanitizer)
 ```
 
+Each suite expects a fresh server: run `e2e/server.sh` before each one.
+
 Browser tests drive the system Chromium (`/usr/bin/chromium`, override with
 `CHROMIUM=`) through `playwright-core` against a throwaway server:
 
 ```sh
 cargo build -p t-org-server && npm run build
-bash e2e/server.sh          # server on :7730 + Radicale on :7731 (needs radicale, and Basalt on :8080 for chat)
-node e2e/smoke.mjs          # login, streamed chat with a tool call, phone layout
+bash e2e/server.sh          # server on :7730, Radicale :7731, MCP fixture :7732, scripted model :7733
+                            # (needs radicale; chat uses Basalt on :8080 unless MODEL_URL/MODEL are set)
+node e2e/smoke.mjs          # login, streamed chat with a tool call, phone layout (live model)
 node e2e/full.mjs           # calendar, tasks, notes, reminders, settings, CalDAV sync, admin invites
+node e2e/tools.mjs          # MCP servers, custom tools, approve/deny in chat (scripted model)
+node e2e/memory.mjs         # embedding setup, index, recall in chat (live: Basalt + EMBED_URL, default :8081)
 ```
 
 Screenshots land in `e2e/out/`. `node e2e/icons.mjs` re-renders the PNG icons

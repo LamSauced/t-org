@@ -12,20 +12,29 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::sse::SseParser;
+use torg_net::Access;
+
 use crate::{
     ChatEvent, ChatProvider, ChatRequest, ChatStream, FinishReason, Finished, Message, ModelInfo,
     ProviderError, Role, ToolCall, Usage,
 };
 
-/// One HTTP client for the whole process (connection pooling, TLS roots loaded once).
-fn http() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+/// One HTTP client per access level for the whole process (connection
+/// pooling, TLS roots loaded once).
+pub(crate) fn http(access: Access) -> &'static reqwest::Client {
+    static OPEN: OnceLock<reqwest::Client> = OnceLock::new();
+    static PUBLIC: OnceLock<reqwest::Client> = OnceLock::new();
+    let cell = match access {
+        Access::Any => &OPEN,
+        Access::PublicOnly => &PUBLIC,
+    };
+    cell.get_or_init(|| {
+        let b = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             // Max silence between bytes. Generous: local servers may load a model first.
             .read_timeout(Duration::from_secs(600))
-            .user_agent(concat!("t-org/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("t-org/", env!("CARGO_PKG_VERSION")));
+        torg_net::configure(b, access, 10)
             .build()
             .expect("HTTP client configuration is valid")
     })
@@ -55,6 +64,7 @@ pub fn normalize_base_url(raw: &str) -> Result<String, ProviderError> {
 pub struct OpenAiCompat {
     base_url: String,
     api_key: Option<String>,
+    access: Access,
 }
 
 impl OpenAiCompat {
@@ -62,11 +72,21 @@ impl OpenAiCompat {
         Ok(Self {
             base_url: normalize_base_url(base_url)?,
             api_key: api_key.filter(|k| !k.trim().is_empty()),
+            access: Access::Any,
         })
     }
 
+    /// Restrict where this client may connect (see [`torg_net`]).
+    pub fn with_access(mut self, access: Access) -> Result<Self, ProviderError> {
+        let url = reqwest::Url::parse(&self.base_url)
+            .map_err(|e| ProviderError::Config(e.to_string()))?;
+        torg_net::check_url(&url, access).map_err(|e| ProviderError::Config(e.to_string()))?;
+        self.access = access;
+        Ok(self)
+    }
+
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let req = http().request(method, format!("{}{path}", self.base_url));
+        let req = http(self.access).request(method, format!("{}{path}", self.base_url));
         match &self.api_key {
             Some(k) => req.bearer_auth(k),
             None => req,
@@ -193,7 +213,9 @@ fn message_json(m: &Message) -> Value {
     }
 }
 
-async fn check_status(resp: reqwest::Response) -> Result<reqwest::Response, ProviderError> {
+pub(crate) async fn check_status(
+    resp: reqwest::Response,
+) -> Result<reqwest::Response, ProviderError> {
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);

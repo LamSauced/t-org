@@ -175,6 +175,12 @@ fn clean_url(url: &str) -> Result<String> {
     normalize_base_url(url).map_err(|e| Error::invalid(e.to_string()))
 }
 
+/// Refuse URLs the owner may not reach (caught again at connect time).
+fn check_access(url: &str, access: torg_net::Access) -> Result<()> {
+    let u = reqwest::Url::parse(url).map_err(|e| Error::invalid(e.to_string()))?;
+    torg_net::check_url(&u, access).map_err(|e| Error::invalid(e.to_string()))
+}
+
 fn key_context(id: Uuid) -> String {
     format!("provider:{id}:api_key")
 }
@@ -232,6 +238,7 @@ impl Core {
         } else {
             Some(ctx.user_id())
         };
+        check_access(&clean_url(&new.base_url)?, self.access_for(owner).await?)?;
         let p = self.insert_provider(owner, new).await?;
         Ok(with_permissions(p, Some(ctx)))
     }
@@ -303,9 +310,12 @@ impl Core {
         id: Uuid,
         patch: ProviderPatch,
     ) -> Result<ProviderProfile> {
-        self.editable_provider(ctx, id).await?;
+        let existing = self.editable_provider(ctx, id).await?;
         let name = patch.name.as_deref().map(clean_name).transpose()?;
         let base_url = patch.base_url.as_deref().map(clean_url).transpose()?;
+        if let Some(u) = &base_url {
+            check_access(u, self.access_for(existing.owner_id).await?)?;
+        }
         // Some(None) = clear, Some(Some(x)) = set, None = keep.
         let model = patch
             .default_model
@@ -400,7 +410,9 @@ impl Core {
         };
         match profile.kind {
             ProviderKind::OpenaiCompat => {
+                let access = self.access_for(profile.owner_id).await?;
                 let client = OpenAiCompat::new(&profile.base_url, key)
+                    .and_then(|c| c.with_access(access))
                     .map_err(|e| Error::invalid(e.to_string()))?;
                 Ok(Arc::new(client))
             }
@@ -425,7 +437,13 @@ mod tests {
         NewProvider {
             name: name.into(),
             kind: ProviderKind::OpenaiCompat,
-            base_url: "http://localhost:8080".into(),
+            // Shared (admin) profiles may use local servers; personal ones may not.
+            base_url: if shared {
+                "http://localhost:8080"
+            } else {
+                "https://api.example.com"
+            }
+            .into(),
             api_key: Some("sk-secret".into()),
             default_model: Some("m1".into()),
             shared,

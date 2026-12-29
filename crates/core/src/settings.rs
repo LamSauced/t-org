@@ -9,7 +9,7 @@ use crate::db::{now_ms, opt_uuid_at};
 use crate::profiles::get_usable;
 use crate::{Core, Error, Result};
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatSettings {
     /// Default provider profile; falls back to the first shared profile with a default model.
     #[serde(default)]
@@ -26,6 +26,27 @@ pub struct ChatSettings {
     /// IANA timezone, e.g. "America/Los_Angeles". Defaults to the server's zone.
     #[serde(default)]
     pub timezone: Option<String>,
+    /// Bring relevant notes, calendar items and past chats into each reply
+    /// automatically (needs an embedding model). On by default.
+    #[serde(default = "yes")]
+    pub recall: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            provider_id: None,
+            model: None,
+            reasoning_effort: None,
+            system_prompt: None,
+            timezone: None,
+            recall: true,
+        }
+    }
 }
 
 impl ChatSettings {
@@ -49,7 +70,7 @@ impl ChatSettings {
 pub(crate) fn load(conn: &Connection, user_id: Uuid) -> Result<ChatSettings> {
     Ok(conn
         .query_row(
-            "SELECT chat_provider_id, chat_model, reasoning_effort, system_prompt, timezone
+            "SELECT chat_provider_id, chat_model, reasoning_effort, system_prompt, timezone, recall
              FROM user_settings WHERE user_id = ?1",
             [user_id.to_string()],
             |r| {
@@ -59,6 +80,7 @@ pub(crate) fn load(conn: &Connection, user_id: Uuid) -> Result<ChatSettings> {
                     reasoning_effort: r.get(2)?,
                     system_prompt: r.get(3)?,
                     timezone: r.get(4)?,
+                    recall: r.get(5)?,
                 })
             },
         )
@@ -121,10 +143,10 @@ impl Core {
                     })?;
                 }
                 c.execute(
-                    "INSERT INTO user_settings (user_id, chat_provider_id, chat_model, reasoning_effort, system_prompt, timezone, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "INSERT INTO user_settings (user_id, chat_provider_id, chat_model, reasoning_effort, system_prompt, timezone, updated_at, recall)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                      ON CONFLICT (user_id) DO UPDATE SET chat_provider_id = ?2, chat_model = ?3,
-                         reasoning_effort = ?4, system_prompt = ?5, timezone = ?6, updated_at = ?7",
+                         reasoning_effort = ?4, system_prompt = ?5, timezone = ?6, updated_at = ?7, recall = ?8",
                     params![
                         uid.to_string(),
                         s.provider_id.map(|p| p.to_string()),
@@ -132,7 +154,8 @@ impl Core {
                         s.reasoning_effort,
                         s.system_prompt,
                         s.timezone,
-                        now_ms()
+                        now_ms(),
+                        s.recall
                     ],
                 )?;
                 load(c, uid)

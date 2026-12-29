@@ -1,6 +1,6 @@
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 
 use crate::AppState;
 use crate::error::ApiError;
@@ -9,9 +9,11 @@ mod admin;
 mod auth;
 mod chat;
 mod me;
+mod memory;
 mod organizer;
 mod providers;
 mod sync;
+mod tools;
 
 pub fn api() -> Router<AppState> {
     Router::new()
@@ -35,7 +37,39 @@ pub fn api() -> Router<AppState> {
                 .delete(providers::delete),
         )
         .route("/providers/{id}/models", get(providers::models))
-        .route("/tools", get(providers::tools))
+        .route("/tools", get(tools::list))
+        .route("/tools/{name}/prefs", put(tools::set_pref))
+        .route("/mcp/servers", get(tools::list_mcp).post(tools::create_mcp))
+        .route(
+            "/mcp/servers/{id}",
+            put(tools::update_mcp).delete(tools::delete_mcp),
+        )
+        .route("/mcp/servers/{id}/refresh", post(tools::refresh_mcp))
+        .route(
+            "/custom-tools",
+            get(tools::list_custom).post(tools::create_custom),
+        )
+        .route(
+            "/custom-tools/{id}",
+            put(tools::update_custom).delete(tools::delete_custom),
+        )
+        .route("/custom-tools/{id}/test", post(tools::test_custom))
+        .route(
+            "/conversations/{id}/approvals/{call_id}",
+            post(tools::decide),
+        )
+        .route("/memory/search", get(memory::search))
+        .route(
+            "/admin/embedding",
+            get(memory::get_embedding).put(memory::put_embedding),
+        )
+        .route("/admin/embedding/test", post(memory::test_embedding))
+        .route("/admin/memory", get(memory::status))
+        .route("/admin/memory/rebuild", post(memory::rebuild))
+        .route(
+            "/admin/network",
+            get(tools::get_network).put(tools::put_network),
+        )
         .route("/conversations", get(chat::list).post(chat::create))
         .route(
             "/conversations/{id}",

@@ -51,3 +51,28 @@ builds with the plain `cc` toolchain here; Windows uses prebuilt NASM objects.
 
 `chrono` is flagged unmaintained (RUSTSEC-2026-0543). Do not add crates that pull it
 in without a reason recorded here.
+
+## `rmcp` — MCP client (official Rust SDK)
+
+Client features only (`client`, `transport-child-process`,
+`transport-streamable-http-client-reqwest`), default features off (they pull in
+`chrono` and the server side). Protocol values are read through `serde_json`
+rather than rmcp's structs, so SDK type changes don't ripple through. Tested
+against an independent spec-written server (`crates/core/tests/fixtures/mcp_server.py`)
+over stdio and HTTP. Its `build.rs` only configures git hooks when built inside its
+own repository; nothing runs for dependents. Adds about 4.5 MB to the release binary.
+
+## `torg-net` — outbound network policy (in-tree)
+
+Public-only DNS resolver + IP-literal and redirect checks for reqwest clients
+that connect to user-supplied URLs. See docs/tools.md → Network policy.
+
+## Memory: no `sqlite-vec`, no in-process embedding model (yet)
+
+The plan named `sqlite-vec` and `fastembed`. Vectors are plain SQLite blobs with a
+brute-force dot product instead: at personal scale (thousands of chunks) it takes
+milliseconds and avoids a pre-1.0 C extension. In-process embeddings (`fastembed`,
+ONNX Runtime) are deferred: `ort` downloads prebuilt native libraries at build time
+and would add tens of MB. Local models are supported by running them in a local
+server (llama.cpp, Ollama) behind the OpenAI-compatible endpoint.
+

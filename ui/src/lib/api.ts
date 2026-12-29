@@ -161,7 +161,34 @@ export const api = {
   dismissConflict: (id: string) => json<void>("DELETE", `/api/sync/conflicts/${id}`),
   oauthStart: (provider: "google" | "microsoft") => json<T.OAuthStart>("POST", `/api/sync/oauth/${provider}/start`),
 
+  // tools
+  tools: () => json<T.ToolInfo[]>("GET", "/api/tools"),
+  setToolPref: (name: string, p: T.ToolPref) => json<T.ToolInfo>("PUT", `/api/tools/${encodeURIComponent(name)}/prefs`, p),
+  decideToolCall: (conversationId: string, callId: string, approve: boolean, remember = false) =>
+    json<void>("POST", `/api/conversations/${conversationId}/approvals/${encodeURIComponent(callId)}`, { approve, remember }),
+  mcpServers: () => json<T.McpServer[]>("GET", "/api/mcp/servers"),
+  createMcpServer: (b: T.McpServerInput) => json<T.McpServer>("POST", "/api/mcp/servers", b),
+  updateMcpServer: (id: string, b: T.McpServerInput) => json<T.McpServer>("PUT", `/api/mcp/servers/${id}`, b),
+  deleteMcpServer: (id: string) => json<void>("DELETE", `/api/mcp/servers/${id}`),
+  refreshMcpServer: (id: string) => json<T.McpServer>("POST", `/api/mcp/servers/${id}/refresh`),
+  customTools: () => json<T.CustomTool[]>("GET", "/api/custom-tools"),
+  createCustomTool: (b: T.CustomToolInput) => json<T.CustomTool>("POST", "/api/custom-tools", b),
+  updateCustomTool: (id: string, b: T.CustomToolInput) => json<T.CustomTool>("PUT", `/api/custom-tools/${id}`, b),
+  deleteCustomTool: (id: string) => json<void>("DELETE", `/api/custom-tools/${id}`),
+  testCustomTool: (id: string, args: unknown) =>
+    json<{ ok: boolean; output: string }>("POST", `/api/custom-tools/${id}/test`, { arguments: args }),
+
+  memorySearch: (q: string, limit = 10) => json<T.MemoryHit[]>("GET", `/api/memory/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+
   // admin
+  embeddingSettings: () => json<T.EmbeddingSettings>("GET", "/api/admin/embedding"),
+  setEmbeddingSettings: (b: { base_url?: string; model?: string; api_key?: string; query_prefix?: string; recall_threshold?: number }) =>
+    json<T.EmbeddingSettings>("PUT", "/api/admin/embedding", b),
+  testEmbedding: () => json<{ dims: number; ms: number }>("POST", "/api/admin/embedding/test"),
+  memoryStatus: () => json<T.MemoryStatus>("GET", "/api/admin/memory"),
+  rebuildMemory: () => json<void>("POST", "/api/admin/memory/rebuild"),
+  networkSettings: () => json<T.NetworkSettings>("GET", "/api/admin/network"),
+  setNetworkSettings: (b: Omit<T.NetworkSettings, "commands_allowed">) => json<T.NetworkSettings>("PUT", "/api/admin/network", b),
   users: () => json<T.User[]>("GET", "/api/admin/users"),
   createUser: (b: { username: string; display_name?: string; password: string; role: T.Role }) =>
     json<T.User>("POST", "/api/admin/users", b),

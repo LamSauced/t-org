@@ -348,6 +348,7 @@ impl Core {
         if n == 0 {
             return Err(Error::NotFound);
         }
+        self.memory_wake();
         self.abort_turn(id);
         Ok(())
     }

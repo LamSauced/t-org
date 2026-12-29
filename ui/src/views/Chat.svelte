@@ -6,7 +6,7 @@
   import { readSse } from "../lib/sse";
   import { fail, navigate, router } from "../lib/state.svelte";
   import { fmtRelative } from "../lib/time";
-  import type { AgentEvent, ChatMessage, Conversation } from "../lib/types";
+  import type { AgentEvent, ApprovalRequest, ChatMessage, Conversation } from "../lib/types";
 
   let conversations: Conversation[] = $state([]);
   let messages: ChatMessage[] = $state([]);
@@ -18,6 +18,8 @@
   let liveText = $state("");
   let liveReasoning = $state("");
   let liveTools: string[] = $state([]);
+  // Tool calls waiting for the user's OK, by call id.
+  let approvals: Map<string, ApprovalRequest> = $state(new Map());
   let error = $state("");
   let abort: AbortController | null = null;
 
@@ -64,6 +66,7 @@
       const c = await api.conversation(id);
       messages = c.messages;
       title = c.title;
+      approvals = new Map(c.pending_approvals.map((a) => [a.call_id, a]));
       if (c.active) followRunning(id);
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) navigate("/chat");
@@ -86,6 +89,7 @@
     liveText = "";
     liveReasoning = "";
     liveTools = [];
+    approvals = new Map();
   }
 
   /** A reply is still being generated server-side (e.g. after a reload): poll until done. */
@@ -96,6 +100,7 @@
       try {
         const c = await api.conversation(id);
         messages = c.messages;
+        approvals = new Map(c.pending_approvals.map((a) => [a.call_id, a]));
         if (!c.active) break;
       } catch {
         break;
@@ -123,6 +128,20 @@
       case "tool_call_started":
         liveTools = [...liveTools, ev.name];
         break;
+      case "approval_required": {
+        const { type: _, ...req } = ev;
+        approvals = new Map(approvals).set(req.call_id, req);
+        if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+          new Notification("t-org needs your OK", { body: req.title, tag: `approval:${req.call_id}` });
+        }
+        break;
+      }
+      case "approval_resolved": {
+        const next = new Map(approvals);
+        next.delete(ev.call_id);
+        approvals = next;
+        break;
+      }
       case "message":
         messages = [...messages, ev.message];
         // A stored assistant step replaces what was streamed for it.
@@ -174,6 +193,23 @@
       await loadList();
       const c = conversations.find((x) => x.id === id);
       if (c && id === currentId) title = c.title;
+    }
+  }
+
+  async function decide(callId: string, approve: boolean, remember = false) {
+    if (!currentId) return;
+    try {
+      await api.decideToolCall(currentId, callId, approve, remember);
+      const next = new Map(approvals);
+      next.delete(callId);
+      approvals = next;
+    } catch (e) {
+      // 404: already answered elsewhere or expired.
+      if (e instanceof ApiError && e.status === 404) {
+        const next = new Map(approvals);
+        next.delete(callId);
+        approvals = next;
+      } else fail(e);
     }
   }
 
@@ -276,11 +312,11 @@
           </div>
         {/if}
         {#each visible as m (m.id)}
-          <MessageView message={m} {results} />
+          <MessageView message={m} {results} {approvals} ondecide={decide} />
         {/each}
         {#if busy}
           {#if liveText || liveReasoning}
-            <MessageView message={liveMessage} {results} streaming />
+            <MessageView message={liveMessage} {results} {approvals} ondecide={decide} streaming />
           {/if}
           {#each liveTools as name, i (i)}
             <div class="pending-tool"><Icon name="tool" size={15} /> {name.replace(/_/g, " ")}…</div>

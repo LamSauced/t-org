@@ -5,6 +5,7 @@
 
 use std::sync::OnceLock;
 use std::time::Duration;
+use torg_net::Access;
 
 use reqwest::header::{CONTENT_TYPE, ETAG, HeaderValue};
 use reqwest::{Method, StatusCode, Url};
@@ -43,7 +44,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
-        if e.is_connect() || e.is_timeout() || e.is_request() {
+        if let Some(b) = torg_net::find_blocked(&e) {
+            Error::Config(b.to_string())
+        } else if e.is_connect() || e.is_timeout() || e.is_request() {
             Error::Connect(e.to_string())
         } else {
             Error::Protocol(e.to_string())
@@ -103,15 +106,20 @@ pub struct Changes {
     pub sync_token: Option<String>,
 }
 
-fn http() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+fn http(access: Access) -> &'static reqwest::Client {
+    static OPEN: OnceLock<reqwest::Client> = OnceLock::new();
+    static PUBLIC: OnceLock<reqwest::Client> = OnceLock::new();
+    let cell = match access {
+        Access::Any => &OPEN,
+        Access::PublicOnly => &PUBLIC,
+    };
+    cell.get_or_init(|| {
+        let b = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(120))
-            .user_agent(concat!("t-org/", env!("CARGO_PKG_VERSION")))
-            // reqwest drops Authorization when a redirect leaves the original host.
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .user_agent(concat!("t-org/", env!("CARGO_PKG_VERSION")));
+        // reqwest drops Authorization when a redirect leaves the original host.
+        torg_net::configure(b, access, 5)
             .build()
             .expect("HTTP client configuration is valid")
     })
@@ -124,6 +132,7 @@ fn method(name: &str) -> Method {
 pub struct Client {
     base: Url,
     creds: Credentials,
+    access: Access,
 }
 
 impl Client {
@@ -136,7 +145,18 @@ impl Client {
             ));
         }
         base.set_fragment(None);
-        Ok(Self { base, creds })
+        Ok(Self {
+            base,
+            creds,
+            access: Access::Any,
+        })
+    }
+
+    /// Restrict where this client may connect (see [`torg_net`]).
+    pub fn with_access(mut self, access: Access) -> Result<Self> {
+        torg_net::check_url(&self.base, access).map_err(|e| Error::Config(e.to_string()))?;
+        self.access = access;
+        Ok(self)
     }
 
     pub fn base_url(&self) -> &str {
@@ -155,7 +175,7 @@ impl Client {
     }
 
     fn request(&self, m: Method, url: &Url) -> reqwest::RequestBuilder {
-        let r = http().request(m, url.clone());
+        let r = http(self.access).request(m, url.clone());
         match &self.creds {
             Credentials::Basic { username, password } => r.basic_auth(username, Some(password)),
             Credentials::Bearer(t) => r.bearer_auth(t),
@@ -166,7 +186,10 @@ impl Client {
         &self,
         req: reqwest::RequestBuilder,
     ) -> Result<(StatusCode, reqwest::header::HeaderMap, String)> {
-        let mut resp = req.send().await?;
+        let req = req.build()?;
+        // Hrefs from the server can point at other hosts.
+        torg_net::check_url(req.url(), self.access).map_err(|e| Error::Config(e.to_string()))?;
+        let mut resp = http(self.access).execute(req).await?;
         let status = resp.status();
         let headers = resp.headers().clone();
         if resp

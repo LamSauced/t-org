@@ -24,6 +24,10 @@ struct Cli {
     /// Data directory (database, master key). Default: <data dir>/t-org.
     #[arg(long, env = "T_ORG_DATA_DIR", global = true)]
     data_dir: Option<PathBuf>,
+    /// Let admins add stdio MCP servers and shell tools, which run programs on
+    /// this machine as the server's user. Off unless given here or in the config file.
+    #[arg(long, env = "T_ORG_ALLOW_COMMANDS", global = true)]
+    allow_commands: bool,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -71,6 +75,25 @@ enum ConfigCmd {
         /// Read the client secret from stdin (Web app registrations).
         #[arg(long)]
         client_secret_stdin: bool,
+    },
+    /// Configure the embedding model used for memory (any OpenAI-compatible
+    /// /v1/embeddings endpoint). `--base-url ""` turns it off.
+    Embedding {
+        /// e.g. http://127.0.0.1:8081
+        #[arg(long)]
+        base_url: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Text put before search queries, e.g. Qwen3-Embedding's
+        /// "Instruct: ...\nQuery: " (use --qwen3 for the recommended one).
+        #[arg(long)]
+        query_prefix: Option<String>,
+        /// Use the query instruction recommended for Qwen3-Embedding models.
+        #[arg(long, conflicts_with = "query_prefix")]
+        qwen3: bool,
+        /// Read an API key from stdin.
+        #[arg(long)]
+        api_key_stdin: bool,
     },
     /// Configure the Google OAuth client used for Google Calendar sync.
     Google {
@@ -165,6 +188,7 @@ struct FileConfig {
     data_dir: Option<PathBuf>,
     session_ttl_days: Option<u32>,
     invite_ttl_hours: Option<u32>,
+    allow_commands: Option<bool>,
 }
 
 fn project_dirs() -> Option<directories::ProjectDirs> {
@@ -184,14 +208,17 @@ fn load_file_config(explicit: Option<&Path>) -> Result<FileConfig> {
     toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-async fn open_core(data_dir: &Path, file: &FileConfig) -> Result<Core> {
+async fn open_core(data_dir: &Path, file: &FileConfig, allow_commands: bool) -> Result<Core> {
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("creating {}", data_dir.display()))?;
     let secrets = match std::env::var("T_ORG_MASTER_KEY") {
         Ok(k) if !k.trim().is_empty() => SecretBox::from_base64(&k).context("T_ORG_MASTER_KEY")?,
         _ => SecretBox::load_or_create(&data_dir.join("master.key"))?,
     };
-    let mut config = CoreConfig::default();
+    let mut config = CoreConfig {
+        allow_commands: allow_commands || file.allow_commands == Some(true),
+        ..Default::default()
+    };
     if let Some(d) = file.session_ttl_days {
         config.session_ttl = jiff::SignedDuration::from_hours(24 * i64::from(d.max(1)));
     }
@@ -232,7 +259,7 @@ async fn main() -> Result<()> {
         .or_else(|| file.data_dir.clone())
         .or_else(|| project_dirs().map(|d| d.data_dir().to_path_buf()))
         .context("could not determine a data directory; pass --data-dir")?;
-    let core = open_core(&data_dir, &file).await?;
+    let core = open_core(&data_dir, &file, cli.allow_commands).await?;
 
     match cli.cmd.unwrap_or(Cmd::Serve(ServeArgs::default())) {
         Cmd::Serve(args) => serve(core, &data_dir, args.bind.or(file.bind)).await,
@@ -503,6 +530,8 @@ async fn provider_cmd(core: &Core, cmd: ProviderCmd) -> Result<()> {
     Ok(())
 }
 
+const QWEN3_QUERY_PREFIX: &str = "Instruct: Given a question from the user, retrieve their notes, calendar entries and past conversations that help answer it\nQuery: ";
+
 async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
     use torg_core::server_settings::{GoogleOAuthInput, ServerSettings};
     let op = AdminCtx::local_operator();
@@ -530,6 +559,59 @@ async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
             );
             println!("microsoft tenant:    {}", ms.tenant);
             println!("microsoft secret:    {}", ms.has_client_secret);
+            let e = core.embedding_settings(&op).await?;
+            println!(
+                "embedding url:       {}",
+                e.base_url.as_deref().unwrap_or("(not set)")
+            );
+            println!(
+                "embedding model:     {}",
+                e.model.as_deref().unwrap_or("(server default)")
+            );
+            let st = core.memory_status(&op).await?;
+            println!(
+                "memory index:        {} chunks, {} embedded",
+                st.chunks, st.embedded
+            );
+        }
+        ConfigCmd::Embedding {
+            base_url,
+            model,
+            query_prefix,
+            qwen3,
+            api_key_stdin,
+        } => {
+            let api_key = if api_key_stdin {
+                Some(read_password(true)?.0)
+            } else {
+                None
+            };
+            let query_prefix = if qwen3 {
+                Some(QWEN3_QUERY_PREFIX.to_owned())
+            } else {
+                query_prefix
+            };
+            let s = core
+                .set_embedding_settings(
+                    &op,
+                    torg_core::memory::EmbeddingInput {
+                        base_url: Some(base_url),
+                        model,
+                        api_key,
+                        query_prefix,
+                        recall_threshold: None,
+                    },
+                )
+                .await?;
+            match &s.base_url {
+                Some(u) => {
+                    let dims = core.test_embedding(&op).await?;
+                    println!(
+                        "embedding model at {u} answers ({dims} dimensions); the index builds in the background"
+                    );
+                }
+                None => println!("embeddings turned off (memory search uses keywords only)"),
+            }
         }
         ConfigCmd::PublicUrl { url } => {
             let s = core

@@ -6,6 +6,7 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::Stream;
 use serde::{Deserialize, Serialize};
+use torg_core::agent::ApprovalRequest;
 use torg_core::chat::{ChatMessage, Conversation, ConversationPatch, NewConversation};
 
 use crate::AppState;
@@ -43,6 +44,8 @@ pub struct ConversationDetail {
     messages: Vec<ChatMessage>,
     /// A reply is currently being generated.
     active: bool,
+    /// Tool calls in the running reply waiting for the user's approval.
+    pending_approvals: Vec<ApprovalRequest>,
 }
 
 pub async fn get(
@@ -55,6 +58,7 @@ pub async fn get(
         conversation,
         messages,
         active: s.core.is_turn_active(id),
+        pending_approvals: s.core.pending_approvals(&ctx, id),
     }))
 }
 

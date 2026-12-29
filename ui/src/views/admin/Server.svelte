@@ -1,17 +1,19 @@
 <script lang="ts">
   import { api } from "../../lib/api";
   import { fail, toast } from "../../lib/state.svelte";
-  import type { GoogleOAuthSettings, MicrosoftOAuthSettings } from "../../lib/types";
+  import type { GoogleOAuthSettings, MicrosoftOAuthSettings, NetworkSettings } from "../../lib/types";
 
   let publicUrl = $state("");
   let google: GoogleOAuthSettings | null = $state(null);
   let microsoft: MicrosoftOAuthSettings | null = $state(null);
   let g = $state({ client_id: "", client_secret: "" });
   let m = $state({ client_id: "", client_secret: "", tenant: "common" });
+  let net: NetworkSettings | null = $state(null);
 
   async function load() {
     try {
-      const [s, gs, ms] = await Promise.all([api.serverSettings(), api.googleSettings(), api.microsoftSettings()]);
+      const [s, gs, ms, ns] = await Promise.all([api.serverSettings(), api.googleSettings(), api.microsoftSettings(), api.networkSettings()]);
+      net = ns;
       publicUrl = s.public_url ?? "";
       google = gs;
       microsoft = ms;
@@ -31,6 +33,20 @@
       await api.setServerSettings(publicUrl);
       toast("Saved");
       await load();
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  async function saveNetwork(e: SubmitEvent) {
+    e.preventDefault();
+    if (!net) return;
+    try {
+      net = await api.setNetworkSettings({
+        allow_user_private_urls: net.allow_user_private_urls,
+        allow_user_network_tools: net.allow_user_network_tools,
+      });
+      toast("Network settings saved");
     } catch (err) {
       fail(err);
     }
@@ -66,6 +82,25 @@
   <div><button class="primary" type="submit">Save</button></div>
 </form>
 
+{#if net}
+  <form class="card stack" onsubmit={saveNetwork}>
+    <h2>Network and tools</h2>
+    <p class="muted small">Applies to everything regular users set up themselves: model providers, CalDAV accounts, MCP servers and web-request tools. Admins are not restricted.</p>
+    <label class="check">
+      <input type="checkbox" bind:checked={net.allow_user_private_urls} />
+      Let users connect to this server's local network (localhost, 192.168.x.x, 10.x.x.x, …)
+    </label>
+    <p class="muted small indent">Off protects services only this machine or your LAN can reach (routers, admin panels, cloud metadata). Turn on if users run their own CalDAV or model server at home.</p>
+    <label class="check"><input type="checkbox" bind:checked={net.allow_user_network_tools} /> Let users add their own MCP servers and web-request tools</label>
+    <p class="small">
+      Commands (MCP servers run as programs, shell tools):
+      {#if net.commands_allowed}<span class="badge warn">allowed</span> admins can add them under Settings → Tools.
+      {:else}<span class="badge">off</span> <span class="muted">start the server with <code>--allow-commands</code> to allow them.</span>{/if}
+    </p>
+    <div><button class="primary" type="submit">Save</button></div>
+  </form>
+{/if}
+
 <form class="card stack" onsubmit={saveGoogle}>
   <h2>Google Calendar sync</h2>
   <p class="muted small">Create an OAuth client in Google Cloud (CalDAV API enabled). See docs/google-sync.md.</p>
@@ -92,3 +127,7 @@
   </label>
   <div><button class="primary" type="submit">Save</button> {#if microsoft?.configured}<span class="badge ok">configured</span>{/if}</div>
 </form>
+
+<style>
+  .indent { margin-top: -0.4rem; padding-left: 1.6rem; }
+</style>

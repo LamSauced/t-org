@@ -387,7 +387,9 @@ impl Core {
                 username: a.username.clone().unwrap_or_default(),
                 password: secret.unwrap_or_default(),
             };
+            let access = self.access_for(Some(a.user_id)).await?;
             return Client::new(&a.base_url, creds)
+                .and_then(|c| c.with_access(access))
                 .map(Remote::Dav)
                 .map_err(|e| SyncError::Local(Error::invalid(e.to_string())));
         }
@@ -462,6 +464,7 @@ impl Core {
         ctx: &UserCtx,
         input: NewCaldavAccount,
     ) -> Result<(SyncAccount, Vec<DiscoveredCalendar>)> {
+        let access = self.access_for_user(ctx).await?;
         let client = Client::new(
             &input.base_url,
             Credentials::Basic {
@@ -469,6 +472,7 @@ impl Core {
                 password: input.password.clone(),
             },
         )
+        .and_then(|c| c.with_access(access))
         .map_err(|e| Error::invalid(e.to_string()))?;
         let remote = client.discover().await.map_err(map_caldav)?;
         let id = Uuid::now_v7();
@@ -1528,7 +1532,49 @@ mod tests {
         (core, ctx, cal_url)
     }
 
+    /// The test Radicale runs on loopback: let regular users reach it.
+    async fn allow_private(core: &Core) {
+        core.set_network_policy(
+            &crate::AdminCtx::local_operator(),
+            crate::netpolicy::NetworkPolicy {
+                allow_user_private_urls: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn private_server_urls_are_blocked_for_regular_users_by_default() {
+        let Some(r) = Radicale::start() else { return };
+        let core = testutil::core().await;
+        let alice = login(&core, "alice", Role::User).await;
+        let _ = remote(&r).discover().await;
+        let new = || NewCaldavAccount {
+            name: None,
+            base_url: r.url(),
+            username: "alice".into(),
+            password: "secret123".into(),
+        };
+        let err = core
+            .create_caldav_account(&alice, new())
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            err.to_string().contains("private or local network"),
+            "{err}"
+        );
+        // Admins may, and so may everyone once an admin allows it.
+        let admin = login(&core, "root", Role::Admin).await;
+        core.create_caldav_account(&admin, new()).await.unwrap();
+        allow_private(&core).await;
+        core.create_caldav_account(&alice, new()).await.unwrap();
+    }
+
     async fn account(core: &Core, ctx: &UserCtx, r: &Radicale) -> SyncAccount {
+        allow_private(core).await;
         let (acct, found) = core
             .create_caldav_account(
                 ctx,

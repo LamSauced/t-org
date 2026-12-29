@@ -11,6 +11,7 @@ rust-version.workspace = true
 test-support = ["dep:tempfile", "dep:axum", "tokio/net", "tokio/rt", "tokio/sync"]
 
 [dependencies]
+torg-net = { version = "0.1.0", path = "../net" }
 tempfile = { version = "3", optional = true }
 axum = { version = "0.8", optional = true }
 quick-xml = "0.43.0"

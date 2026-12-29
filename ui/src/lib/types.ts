@@ -69,6 +69,120 @@ export interface Conversation {
 export interface ConversationDetail extends Conversation {
   messages: ChatMessage[];
   active: boolean;
+  pending_approvals: ApprovalRequest[];
+}
+
+export type ToolSource =
+  | { kind: "builtin" }
+  | { kind: "mcp"; server_id: string; server: string }
+  | { kind: "custom"; id: string; tool_kind: "http" | "shell" };
+
+/** A tool call paused until the user approves it. */
+export interface ApprovalRequest {
+  call_id: string;
+  name: string;
+  title: string;
+  arguments: string;
+  source: ToolSource | null;
+  expires_at: string;
+}
+
+export interface ToolInfo {
+  name: string;
+  title: string;
+  description: string;
+  source: ToolSource;
+  enabled: boolean;
+  confirm: boolean;
+  default_confirm: boolean;
+  confirm_locked: boolean;
+}
+
+/** `null` = the tool's default. */
+export interface ToolPref {
+  enabled: boolean | null;
+  confirm: boolean | null;
+}
+
+export interface McpStatus {
+  state: "connected" | "error" | "not_connected" | "disabled";
+  error: string | null;
+  tools: string[];
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  transport: "http" | "stdio";
+  url: string | null;
+  command: string | null;
+  args: string[];
+  secret_keys: string[];
+  enabled: boolean;
+  shared: boolean;
+  can_edit: boolean;
+  status: McpStatus;
+}
+
+export interface McpServerInput {
+  name: string;
+  transport: "http" | "stdio";
+  url?: string;
+  command?: string;
+  args?: string[];
+  /** Headers (http) or environment variables (stdio); omit to keep stored ones. */
+  secrets?: Record<string, string>;
+  enabled: boolean;
+  shared: boolean;
+}
+
+export interface ToolParam {
+  name: string;
+  type: "string" | "number" | "integer" | "boolean";
+  description: string;
+  required: boolean;
+}
+
+export interface HttpSpec {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  url: string;
+  params: ToolParam[];
+  headers: Record<string, string>;
+}
+
+export interface ShellSpec {
+  argv: string[];
+  params: ToolParam[];
+  timeout_secs: number;
+}
+
+export interface CustomTool {
+  id: string;
+  name: string;
+  description: string;
+  kind: "http" | "shell";
+  spec: HttpSpec | ShellSpec | null;
+  secret_keys: string[];
+  enabled: boolean;
+  shared: boolean;
+  can_edit: boolean;
+}
+
+export interface CustomToolInput {
+  name: string;
+  description: string;
+  kind: "http" | "shell";
+  http?: HttpSpec;
+  shell?: ShellSpec;
+  secret_headers?: Record<string, string>;
+  enabled: boolean;
+  shared: boolean;
+}
+
+export interface NetworkSettings {
+  allow_user_private_urls: boolean;
+  allow_user_network_tools: boolean;
+  commands_allowed: boolean;
 }
 
 export interface Usage {
@@ -82,6 +196,8 @@ export type AgentEvent =
   | { type: "reasoning"; text: string }
   | { type: "text"; text: string }
   | { type: "tool_call_started"; id: string; name: string }
+  | ({ type: "approval_required" } & ApprovalRequest)
+  | { type: "approval_resolved"; call_id: string; outcome: "approved" | "denied" | "timed_out" | "cancelled" }
   | { type: "done"; usage: Usage; cancelled: boolean }
   | { type: "error"; message: string };
 
@@ -109,6 +225,43 @@ export interface ChatSettings {
   reasoning_effort: string | null;
   system_prompt: string | null;
   timezone: string | null;
+  /** Bring relevant notes, calendar items and past chats into replies automatically. */
+  recall: boolean;
+}
+
+export interface EmbeddingSettings {
+  configured: boolean;
+  base_url: string | null;
+  model: string | null;
+  has_api_key: boolean;
+  query_prefix: string;
+  recall_threshold: number;
+}
+
+export interface MemoryStatus {
+  configured: boolean;
+  chunks: number;
+  embedded: number;
+  pending: number;
+  last_error: string | null;
+  dims: number | null;
+}
+
+export interface MemoryHit {
+  kind: "note" | "item" | "message";
+  source_id: string;
+  conversation_id: string | null;
+  title: string;
+  text: string;
+  time: string;
+  similarity: number | null;
+}
+
+export interface RecallRef {
+  kind: "note" | "item" | "message";
+  id: string;
+  title: string;
+  similarity: number;
 }
 
 export interface Calendar {

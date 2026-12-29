@@ -11,7 +11,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use torg_providers::{ChatEvent, ChatProvider, ChatRequest, Message, Role, Usage};
 use uuid::Uuid;
 
@@ -22,7 +22,7 @@ use crate::chat::{
 };
 use crate::profiles::{ProviderProfile, fallback_shared, get_usable};
 use crate::settings::{self, ChatSettings};
-use crate::tools::{ToolCx, ToolRegistry};
+use crate::tools::{ToolCx, ToolPref, ToolRegistry, ToolSource, load_prefs, save_pref};
 use crate::{Core, Error, Result};
 
 /// Max model calls per turn (each tool round trip is one).
@@ -30,6 +30,20 @@ pub const MAX_STEPS: usize = 10;
 /// Most recent messages sent to the model.
 const HISTORY_LIMIT: usize = 200;
 const MAX_INPUT_CHARS: usize = 100_000;
+/// How long a tool call waits for the user's approval before giving up.
+pub const APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// A tool call waiting for the user to approve or deny it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ApprovalRequest {
+    pub call_id: String,
+    pub name: String,
+    pub title: String,
+    /// The call's arguments as the model sent them (JSON text).
+    pub arguments: String,
+    pub source: Option<ToolSource>,
+    pub expires_at: jiff::Timestamp,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -48,6 +62,17 @@ pub enum AgentEvent {
     ToolCallStarted {
         id: String,
         name: String,
+    },
+    /// A tool call is paused until the user approves or denies it.
+    ApprovalRequired {
+        #[serde(flatten)]
+        request: ApprovalRequest,
+    },
+    /// The approval was answered, timed out or cancelled.
+    ApprovalResolved {
+        call_id: String,
+        /// "approved", "denied", "timed_out" or "cancelled".
+        outcome: &'static str,
     },
     /// Final event of a successful or cancelled turn.
     Done {
@@ -68,6 +93,31 @@ pub struct Turn {
 pub(crate) struct ActiveTurn {
     user_id: Uuid,
     cancel: watch::Sender<bool>,
+    approvals: HashMap<String, PendingApproval>,
+}
+
+struct PendingApproval {
+    request: ApprovalRequest,
+    reply: oneshot::Sender<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Approved,
+    Denied,
+    TimedOut,
+    Cancelled,
+}
+
+impl Decision {
+    fn as_str(self) -> &'static str {
+        match self {
+            Decision::Approved => "approved",
+            Decision::Denied => "denied",
+            Decision::TimedOut => "timed_out",
+            Decision::Cancelled => "cancelled",
+        }
+    }
 }
 
 pub(crate) type ActiveTurns = std::sync::Mutex<HashMap<Uuid, ActiveTurn>>;
@@ -133,7 +183,9 @@ fn system_prompt(ctx: &UserCtx, display_name: &str, s: &ChatSettings) -> String 
     let mut p = format!(
         "You are t-org, a personal organizer and assistant for {display_name} (username {}).\n\
          Current date and time: {} ({}).\n\
-         Be concise and practical. Use the available tools when they help, and never invent tool results.",
+         Be concise and practical. Use the available tools when they help, and never invent tool results.\n\
+         Some tools ask the user to approve each call. If the user declines one, don't retry it unless they ask; \
+         say what you would have done instead.",
         ctx.username(),
         now.strftime("%A, %B %-d, %Y, %H:%M"),
         tz.iana_name().unwrap_or("UTC"),
@@ -249,6 +301,7 @@ impl Core {
                 ActiveTurn {
                     user_id: ctx.user_id(),
                     cancel: cancel_tx,
+                    approvals: HashMap::new(),
                 },
             );
         }
@@ -300,7 +353,6 @@ impl Core {
                 model: r.model,
                 settings: &r.settings,
                 system,
-                tools: core.tool_registry(&ctx),
                 events: tx,
                 cancel: cancel_rx,
             };
@@ -344,9 +396,57 @@ impl Core {
             .contains_key(&conversation_id)
     }
 
-    /// Tools available to this user. (M5 adds their MCP servers and custom tools.)
-    pub fn tool_registry(&self, _ctx: &UserCtx) -> ToolRegistry {
-        ToolRegistry::builtin()
+    /// Tool calls in this conversation waiting for the user's approval.
+    pub fn pending_approvals(&self, ctx: &UserCtx, conversation_id: Uuid) -> Vec<ApprovalRequest> {
+        let turns = self.turns().lock().unwrap_or_else(|e| e.into_inner());
+        match turns.get(&conversation_id) {
+            Some(t) if t.user_id == ctx.user_id() => {
+                t.approvals.values().map(|p| p.request.clone()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Approve or deny a paused tool call. With `remember`, an approval also
+    /// stops asking for this tool in future (a denial never changes settings).
+    pub async fn decide_tool_call(
+        &self,
+        ctx: &UserCtx,
+        conversation_id: Uuid,
+        call_id: &str,
+        approve: bool,
+        remember: bool,
+    ) -> Result<()> {
+        let pending = {
+            let mut turns = self.turns().lock().unwrap_or_else(|e| e.into_inner());
+            match turns.get_mut(&conversation_id) {
+                Some(t) if t.user_id == ctx.user_id() => {
+                    t.approvals.remove(call_id).ok_or(Error::NotFound)?
+                }
+                _ => return Err(Error::NotFound),
+            }
+        };
+        if approve && remember && pending.request.source.is_some() {
+            let uid = ctx.user_id();
+            let tool = pending.request.name.clone();
+            self.db()
+                .write(move |c| {
+                    let cur = load_prefs(c, uid)?.remove(&tool).unwrap_or_default();
+                    save_pref(
+                        c,
+                        uid,
+                        &tool,
+                        ToolPref {
+                            confirm: Some(false),
+                            ..cur
+                        },
+                    )
+                })
+                .await?;
+        }
+        // The turn may have ended (cancelled / timed out) in the meantime.
+        let _ = pending.reply.send(approve);
+        Ok(())
     }
 }
 
@@ -359,7 +459,6 @@ struct Run<'a> {
     model: String,
     settings: &'a ChatSettings,
     system: String,
-    tools: ToolRegistry,
     events: mpsc::Sender<AgentEvent>,
     cancel: watch::Receiver<bool>,
 }
@@ -391,7 +490,10 @@ impl Run<'_> {
     }
 
     async fn execute(mut self) {
-        match self.steps().await {
+        let result = self.steps().await;
+        // New messages to index.
+        self.core.memory_wake();
+        match result {
             Ok((usage, cancelled)) => self.emit(AgentEvent::Done { usage, cancelled }).await,
             Err(e) => {
                 tracing::warn!(conversation = %self.conversation_id, error = %e, "agent turn failed");
@@ -409,10 +511,54 @@ impl Run<'_> {
         let stored = self.core.db().read(move |c| load_messages(c, cid)).await?;
         let mut history = vec![Message::system(self.system.clone())];
         history.extend(to_model_history(&stored));
-        let specs = self.tools.specs();
+        let tools = self.core.tool_registry(self.ctx).await?;
         let tz = self.settings.tz();
 
-        for _ in 0..MAX_STEPS {
+        // Memory: recall relevant items for the latest message, and with many
+        // tools offer only the relevant ones. Both are skipped without an embedding model.
+        let tagged = tools.specs_tagged();
+        let query = stored
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        let wants_vec = self.settings.recall || tagged.len() > crate::memory::search_tool_limit();
+        let qv = if wants_vec && !query.trim().is_empty() {
+            self.core.memory_query_vec(&query).await
+        } else {
+            None
+        };
+        let mut recalled: Vec<crate::memory::RecallRef> = Vec::new();
+        if self.settings.recall
+            && let Some(q) = &qv
+        {
+            match self.core.memory_recall(self.ctx, q, cid).await {
+                Ok(hits) if !hits.is_empty() => {
+                    history[0]
+                        .content
+                        .push_str(&crate::memory::recall_block(&hits, &tz));
+                    recalled = hits
+                        .iter()
+                        .map(|h| crate::memory::RecallRef {
+                            kind: h.kind.clone(),
+                            id: h.source_id.clone(),
+                            title: h.title.clone(),
+                            similarity: h.similarity.unwrap_or_default(),
+                        })
+                        .collect();
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "memory recall failed"),
+            }
+        }
+        let used: std::collections::HashSet<String> = stored
+            .iter()
+            .flat_map(|m| m.tool_calls.iter().map(|c| c.name.clone()))
+            .collect();
+        let specs = self.core.select_tools(tagged, qv.as_deref(), &used).await;
+
+        for step in 0..MAX_STEPS {
             let req = ChatRequest {
                 model: self.model.clone(),
                 messages: history.clone(),
@@ -423,6 +569,9 @@ impl Run<'_> {
             let (text, reasoning, end) = self.stream_step(req).await;
 
             let mut meta = json!({ "model": self.model, "provider": self.profile.name });
+            if step == 0 && !recalled.is_empty() {
+                meta["recalled"] = json!(recalled);
+            }
             let (tool_calls, cancelled, error) = match &end {
                 StepEnd::Finished(f) => {
                     meta["finish_reason"] = json!(f.finish_reason);
@@ -469,11 +618,31 @@ impl Run<'_> {
                 tz: &tz,
             };
             for call in &tool_calls {
+                let mut approval = None;
                 let (ok, content) = if *self.cancel.borrow() {
                     (false, "error: cancelled by the user".to_owned())
+                } else if tools.needs_confirm(&call.name) {
+                    let d = self.ask(&tools, call).await;
+                    approval = Some(d.as_str());
+                    match d {
+                        Decision::Approved => tools.run(&cx, call).await,
+                        Decision::Denied => (
+                            false,
+                            "error: the user declined to run this tool call".to_owned(),
+                        ),
+                        Decision::TimedOut => (
+                            false,
+                            "error: the user did not approve this tool call in time".to_owned(),
+                        ),
+                        Decision::Cancelled => (false, "error: cancelled by the user".to_owned()),
+                    }
                 } else {
-                    self.tools.run(&cx, call).await
+                    tools.run(&cx, call).await
                 };
+                let mut meta = json!({ "ok": ok, "arguments": call.arguments, "title": tools.title(&call.name) });
+                if let Some(a) = approval {
+                    meta["approval"] = json!(a);
+                }
                 self.save(NewMessage {
                     role: Role::Tool,
                     content: content.clone(),
@@ -481,7 +650,7 @@ impl Run<'_> {
                     tool_calls: Vec::new(),
                     tool_call_id: Some(call.id.clone()),
                     tool_name: Some(call.name.clone()),
-                    meta: Some(json!({ "ok": ok, "arguments": call.arguments })),
+                    meta: Some(meta),
                 })
                 .await?;
                 history.push(Message::tool_result(call.id.clone(), content));
@@ -493,6 +662,62 @@ impl Run<'_> {
         Err(Error::upstream(format!(
             "stopped after {MAX_STEPS} model calls without a final answer"
         )))
+    }
+
+    /// Pause until the user approves or denies `call` (or the turn is
+    /// cancelled, or nobody answers within [`APPROVAL_TIMEOUT`]).
+    async fn ask(&mut self, tools: &ToolRegistry, call: &torg_providers::ToolCall) -> Decision {
+        let (reply, answer) = oneshot::channel();
+        let request = ApprovalRequest {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            title: tools.title(&call.name),
+            arguments: call.arguments.clone(),
+            source: tools.source(&call.name).cloned(),
+            expires_at: jiff::Timestamp::now()
+                .checked_add(jiff::SignedDuration::try_from(APPROVAL_TIMEOUT).unwrap_or_default())
+                .unwrap_or_else(|_| jiff::Timestamp::now()),
+        };
+        {
+            let mut turns = self.core.turns().lock().unwrap_or_else(|e| e.into_inner());
+            match turns.get_mut(&self.conversation_id) {
+                Some(t) => {
+                    t.approvals.insert(
+                        call.id.clone(),
+                        PendingApproval {
+                            request: request.clone(),
+                            reply,
+                        },
+                    );
+                }
+                None => return Decision::Cancelled,
+            }
+        }
+        self.emit(AgentEvent::ApprovalRequired { request }).await;
+        let decision = tokio::select! {
+            r = answer => match r {
+                Ok(true) => Decision::Approved,
+                Ok(false) => Decision::Denied,
+                Err(_) => Decision::Cancelled,
+            },
+            _ = cancelled(&mut self.cancel) => Decision::Cancelled,
+            _ = tokio::time::sleep(APPROVAL_TIMEOUT) => Decision::TimedOut,
+        };
+        if let Some(t) = self
+            .core
+            .turns()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&self.conversation_id)
+        {
+            t.approvals.remove(&call.id);
+        }
+        self.emit(AgentEvent::ApprovalResolved {
+            call_id: call.id.clone(),
+            outcome: decision.as_str(),
+        })
+        .await;
+        decision
     }
 
     /// One model call: forward deltas, return accumulated text, reasoning and outcome.
@@ -539,7 +764,7 @@ impl Run<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -553,7 +778,7 @@ mod tests {
     use crate::testutil::{self, login};
     use crate::{AdminCtx, Role as UserRole};
 
-    enum Script {
+    pub(crate) enum Script {
         Events(Vec<ChatEvent>),
         /// Never produces anything (for cancellation tests).
         Hang,
@@ -562,13 +787,13 @@ mod tests {
 
     /// Replays scripted responses and records every request.
     #[derive(Default)]
-    struct Scripted {
+    pub(crate) struct Scripted {
         replies: Mutex<VecDeque<Script>>,
-        requests: Mutex<Vec<ChatRequest>>,
+        pub(crate) requests: Mutex<Vec<ChatRequest>>,
     }
 
     impl Scripted {
-        fn new(replies: Vec<Script>) -> Arc<Self> {
+        pub(crate) fn new(replies: Vec<Script>) -> Arc<Self> {
             Arc::new(Self {
                 replies: Mutex::new(replies.into()),
                 requests: Default::default(),
@@ -599,7 +824,7 @@ mod tests {
         }
     }
 
-    fn answer(text: &str) -> Script {
+    pub(crate) fn answer(text: &str) -> Script {
         Script::Events(vec![
             ChatEvent::Reasoning("thinking".into()),
             ChatEvent::Text(text.into()),
@@ -613,6 +838,209 @@ mod tests {
                 }),
             }),
         ])
+    }
+
+    fn call_named(name: &str, args: &str) -> Script {
+        Script::Events(vec![ChatEvent::Finished(Finished {
+            finish_reason: FinishReason::ToolCalls,
+            tool_calls: vec![ToolCall {
+                id: "c1".into(),
+                name: name.into(),
+                arguments: args.into(),
+            }],
+            usage: None,
+        })])
+    }
+
+    /// Read events until an approval request arrives.
+    async fn until_approval(rx: &mut mpsc::Receiver<AgentEvent>) -> ApprovalRequest {
+        while let Some(ev) = rx.recv().await {
+            if let AgentEvent::ApprovalRequired { request } = ev {
+                return request;
+            }
+        }
+        panic!("turn ended without asking for approval");
+    }
+
+    async fn note(core: &Core, ctx: &UserCtx) -> Uuid {
+        core.create_note(
+            ctx,
+            crate::notes::NoteInput {
+                title: Some("Groceries".into()),
+                body: Some("eggs".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    #[tokio::test]
+    async fn deleting_asks_first_and_runs_only_when_approved() {
+        let (core, _, alice, cid) = setup(vec![]).await;
+        let id = note(&core, &alice).await;
+        let args = format!(r#"{{"note_id":"{id}"}}"#);
+        core.set_provider(Scripted::new(vec![
+            call_named("note_delete", &args),
+            answer("Deleted."),
+        ]));
+        let mut turn = core
+            .start_turn(&alice, cid, "delete it".into())
+            .await
+            .unwrap();
+        let req = until_approval(&mut turn.events).await;
+        assert_eq!(req.name, "note_delete");
+        assert_eq!(req.arguments, args);
+        // Visible to the owner after a reload, not to anyone else.
+        assert_eq!(core.pending_approvals(&alice, cid).len(), 1);
+        let bob = login(&core, "bob", UserRole::User).await;
+        assert!(core.pending_approvals(&bob, cid).is_empty());
+        assert!(matches!(
+            core.decide_tool_call(&bob, cid, "c1", true, false).await,
+            Err(Error::NotFound)
+        ));
+        // Not run yet.
+        assert!(core.get_note(&alice, id).await.is_ok());
+
+        core.decide_tool_call(&alice, cid, "c1", true, false)
+            .await
+            .unwrap();
+        drain(turn).await;
+        assert!(
+            core.get_note(&alice, id).await.is_err(),
+            "approved delete ran"
+        );
+        let (_, msgs) = core.get_conversation(&alice, cid).await.unwrap();
+        assert_eq!(msgs[2].meta.as_ref().unwrap()["approval"], "approved");
+        assert!(core.pending_approvals(&alice, cid).is_empty());
+    }
+
+    #[tokio::test]
+    async fn denied_calls_do_not_run_and_the_model_is_told() {
+        let (core, p, alice, cid) = setup(vec![]).await;
+        let id = note(&core, &alice).await;
+        let p2 = Scripted::new(vec![
+            call_named("note_delete", &format!(r#"{{"note_id":"{id}"}}"#)),
+            answer("OK, I won't."),
+        ]);
+        drop(p);
+        core.set_provider(p2.clone());
+        let mut turn = core
+            .start_turn(&alice, cid, "delete it".into())
+            .await
+            .unwrap();
+        until_approval(&mut turn.events).await;
+        core.decide_tool_call(&alice, cid, "c1", false, true)
+            .await
+            .unwrap();
+        let events = drain(turn).await;
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ApprovalResolved {
+                outcome: "denied",
+                ..
+            }
+        )));
+        assert!(
+            core.get_note(&alice, id).await.is_ok(),
+            "denied delete must not run"
+        );
+        {
+            let reqs = p2.requests.lock().unwrap();
+            assert!(
+                reqs[1]
+                    .messages
+                    .last()
+                    .unwrap()
+                    .content
+                    .contains("declined")
+            );
+        }
+        // A denial never changes settings.
+        let tools = core.list_tools(&alice).await.unwrap();
+        assert!(
+            tools
+                .iter()
+                .find(|t| t.name == "note_delete")
+                .unwrap()
+                .confirm
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_while_waiting_ends_the_turn() {
+        let (core, _, alice, cid) = setup(vec![]).await;
+        core.set_provider(Scripted::new(vec![call_named(
+            "note_delete",
+            r#"{"id":"x"}"#,
+        )]));
+        let mut turn = core.start_turn(&alice, cid, "delete".into()).await.unwrap();
+        until_approval(&mut turn.events).await;
+        core.cancel_turn(&alice, cid).unwrap();
+        let events = drain(turn).await;
+        assert!(
+            matches!(
+                events.last(),
+                Some(AgentEvent::Done {
+                    cancelled: true,
+                    ..
+                })
+            ),
+            "{events:?}"
+        );
+        assert!(!core.is_turn_active(cid));
+    }
+
+    #[tokio::test]
+    async fn always_allow_and_turning_tools_off() {
+        let (core, _, alice, cid) = setup(vec![]).await;
+        let id = note(&core, &alice).await;
+        core.set_provider(Scripted::new(vec![
+            call_named("note_delete", &format!(r#"{{"note_id":"{id}"}}"#)),
+            answer("Done."),
+        ]));
+        let mut turn = core.start_turn(&alice, cid, "delete".into()).await.unwrap();
+        until_approval(&mut turn.events).await;
+        core.decide_tool_call(&alice, cid, "c1", true, true)
+            .await
+            .unwrap();
+        drain(turn).await;
+        let tools = core.list_tools(&alice).await.unwrap();
+        let t = tools.iter().find(|t| t.name == "note_delete").unwrap();
+        assert!(!t.confirm && t.enabled && t.default_confirm);
+
+        // Turned off: hidden from the model and refused if called anyway.
+        core.set_tool_pref(
+            &alice,
+            "get_current_time",
+            ToolPref {
+                enabled: Some(false),
+                confirm: None,
+            },
+        )
+        .await
+        .unwrap();
+        let p = Scripted::new(vec![call_tool("{}"), answer("ok")]);
+        core.set_provider(p.clone());
+        drain(core.start_turn(&alice, cid, "time?".into()).await.unwrap()).await;
+        assert!(
+            !p.requests.lock().unwrap()[0]
+                .tools
+                .iter()
+                .any(|t| t.name == "get_current_time")
+        );
+        let (_, msgs) = core.get_conversation(&alice, cid).await.unwrap();
+        assert!(msgs.iter().rev().any(|m| m.content.contains("turned off")));
+        // Other users are unaffected.
+        let bob = login(&core, "bob", UserRole::User).await;
+        assert!(
+            core.list_tools(&bob)
+                .await
+                .unwrap()
+                .iter()
+                .all(|t| t.enabled)
+        );
     }
 
     fn call_tool(args: &str) -> Script {
@@ -635,7 +1063,9 @@ mod tests {
     }
 
     /// Admin-configured shared provider with a default model + one user + a conversation.
-    async fn setup(script: Vec<Script>) -> (testutil::TestCore, Arc<Scripted>, UserCtx, Uuid) {
+    pub(crate) async fn setup(
+        script: Vec<Script>,
+    ) -> (testutil::TestCore, Arc<Scripted>, UserCtx, Uuid) {
         let core = testutil::core().await;
         let p = Scripted::new(script);
         core.set_provider(p.clone());

@@ -37,3 +37,12 @@ describe("wall-clock math", () => {
     expect(splitWhen("2026-01-05T09:00:00[Asia/Tokyo]")).toEqual({ civil: "2026-01-05T09:00:00", zone: "Asia/Tokyo" });
   });
 });
+
+import { formatLines, parseLines } from "./kv";
+describe("key/value lines", () => {
+  it("parses headers and env vars, keeping separators inside values", () => {
+    expect(parseLines("Authorization: Bearer a:b\n\n bad line\nX-Y:1", ":")).toEqual({ Authorization: "Bearer a:b", "X-Y": "1" });
+    expect(parseLines("KEY=a=b\n=nokey", "=")).toEqual({ KEY: "a=b" });
+    expect(formatLines({ A: "1" }, ":")).toBe("A: 1");
+  });
+});

@@ -5,9 +5,11 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
+pub mod embed;
 mod openai;
 mod sse;
 
+pub use embed::Embedder;
 pub use openai::{OpenAiCompat, normalize_base_url};
 
 // ------------------------------------------------------------------ messages
@@ -169,7 +171,9 @@ pub enum ProviderError {
 impl From<reqwest::Error> for ProviderError {
     fn from(e: reqwest::Error) -> Self {
         // reqwest errors include the URL but never headers, so no API key leaks here.
-        if e.is_timeout() {
+        if let Some(b) = torg_net::find_blocked(&e) {
+            ProviderError::Config(b.to_string())
+        } else if e.is_timeout() {
             ProviderError::Timeout
         } else if e.is_connect() || e.is_request() {
             ProviderError::Connect(e.to_string())

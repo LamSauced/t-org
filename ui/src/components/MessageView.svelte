@@ -1,16 +1,25 @@
 <script lang="ts">
   import { renderMarkdown } from "../lib/markdown";
-  import type { ChatMessage } from "../lib/types";
+  import type { ApprovalRequest, ChatMessage, RecallRef } from "../lib/types";
   import ToolCard from "./ToolCard.svelte";
 
   // One assistant step (with its tool calls and their results) or a user message.
   let {
     message,
     results,
+    approvals = new Map(),
+    ondecide,
     streaming = false,
-  }: { message: ChatMessage; results: Map<string, ChatMessage>; streaming?: boolean } = $props();
+  }: {
+    message: ChatMessage;
+    results: Map<string, ChatMessage>;
+    approvals?: Map<string, ApprovalRequest>;
+    ondecide?: (callId: string, approve: boolean, remember?: boolean) => void;
+    streaming?: boolean;
+  } = $props();
 
-  const meta = $derived((message.meta ?? {}) as { error?: string; cancelled?: boolean; model?: string });
+  const meta = $derived((message.meta ?? {}) as { error?: string; cancelled?: boolean; model?: string; recalled?: RecallRef[] });
+  const recallHref = (r: RecallRef) => (r.kind === "note" ? `#/notes/${r.id}` : r.kind === "item" ? "#/calendar" : null);
 
 
 </script>
@@ -19,6 +28,16 @@
   <div class="msg user"><div class="bubble">{message.content}</div></div>
 {:else if message.role === "assistant"}
   <div class="msg assistant">
+    {#if meta.recalled?.length}
+      <details class="recalled">
+        <summary>Remembered {meta.recalled.length} {meta.recalled.length === 1 ? "item" : "items"}</summary>
+        <ul>
+          {#each meta.recalled as r (r.kind + r.id)}
+            <li>{#if recallHref(r)}<a href={recallHref(r)}>{r.title}</a>{:else}{r.title}{/if}</li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
     {#if message.reasoning}
       <details class="thinking" open={streaming && !message.content}>
         <summary>{streaming && !message.content ? "Thinking…" : "Thoughts"}</summary>
@@ -29,7 +48,7 @@
       <div class="md">{@html renderMarkdown(message.content)}</div>
     {/if}
     {#each message.tool_calls ?? [] as call (call.id)}
-      <ToolCard {call} result={results.get(call.id)} />
+      <ToolCard {call} result={results.get(call.id)} approval={approvals.get(call.id)} {ondecide} />
     {/each}
     {#if meta.error}<p class="danger-text small">⚠ {meta.error}</p>{/if}
     {#if meta.cancelled}<p class="muted small">Stopped.</p>{/if}
@@ -37,6 +56,9 @@
 {/if}
 
 <style>
+  .recalled { font-size: 0.8rem; color: var(--muted); }
+  .recalled summary { cursor: pointer; }
+  .recalled ul { margin: 0.25rem 0 0; padding-left: 1.2rem; }
   .msg { display: flex; flex-direction: column; gap: 0.4rem; margin: 0 0 1rem; }
   .user { align-items: flex-end; }
   .bubble {

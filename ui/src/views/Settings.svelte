@@ -6,6 +6,7 @@
   import Models from "./settings/Models.svelte";
   import Profile from "./settings/Profile.svelte";
   import Sync from "./settings/Sync.svelte";
+  import Tools from "./settings/Tools.svelte";
 
   const tab = $derived(router.route.path.split("/")[2] ?? "profile");
 </script>
@@ -19,12 +20,14 @@
       ["profile", "Profile"],
       ["assistant", "Assistant"],
       ["models", "Models"],
+      ["tools", "Tools"],
       ["sync", "Sync"],
       ["devices", "Devices"],
     ]}
   />
   {#if tab === "assistant"}<Assistant />
   {:else if tab === "models"}<Models />
+  {:else if tab === "tools"}<Tools />
   {:else if tab === "sync"}<Sync />
   {:else if tab === "devices"}<Devices />
   {:else}<Profile />{/if}

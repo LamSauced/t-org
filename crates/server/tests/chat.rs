@@ -326,12 +326,30 @@ async fn chat_settings_and_errors() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["timezone"], "Asia/Tokyo");
 
-    // Unreachable model server → 502 from the models endpoint.
-    let (_, p) = t
+    // Regular users can't point a provider at the server's own network...
+    let (st, v) = t
         .json(
             Method::POST,
             "/api/providers",
             &alice,
+            Some(json!({"name":"Local","base_url":"http://127.0.0.1:1"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("private or local network")
+    );
+
+    // ...admins can. Unreachable model server → 502 from the models endpoint.
+    let admin = user(&core, &t, "root", Role::Admin).await;
+    let (_, p) = t
+        .json(
+            Method::POST,
+            "/api/providers",
+            &admin,
             Some(json!({"name":"Dead","base_url":"http://127.0.0.1:1"})),
         )
         .await;
@@ -339,7 +357,7 @@ async fn chat_settings_and_errors() {
         .json(
             Method::GET,
             &format!("/api/providers/{}/models", p["id"].as_str().unwrap()),
-            &alice,
+            &admin,
             None,
         )
         .await;
@@ -347,4 +365,200 @@ async fn chat_settings_and_errors() {
 
     let (_, tools) = t.json(Method::GET, "/api/tools", &alice, None).await;
     assert_eq!(tools[0]["name"], "get_current_time");
+}
+
+/// Fake model that asks to delete a note (id set by the test), then answers.
+async fn deleting_model(note_id: Arc<Mutex<String>>) -> String {
+    let calls = Arc::new(Mutex::new(0));
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let (calls, note_id) = (calls.clone(), note_id.clone());
+            async move {
+                let n = {
+                    let mut c = calls.lock().unwrap();
+                    *c += 1;
+                    *c
+                };
+                let sse = if n == 1 {
+                    let args = json!({ "note_id": *note_id.lock().unwrap() }).to_string();
+                    let delta = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_9","type":"function","function":{"name":"note_delete","arguments": args}}]}}]});
+                    format!("data: {delta}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n")
+                } else {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Deleted.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned()
+                };
+                ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn tool_approval_round_trip_over_http() {
+    let (t, core) = T::new().await;
+    let note_id = Arc::new(Mutex::new(String::new()));
+    let url = deleting_model(note_id.clone()).await;
+    let admin = user(&core, &t, "root", Role::Admin).await;
+    let alice = user(&core, &t, "alice", Role::User).await;
+    let (st, _) = t
+        .json(
+            Method::POST,
+            "/api/providers",
+            &admin,
+            Some(json!({"name":"Fake","base_url": url, "default_model":"m", "shared": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (_, note) = t
+        .json(
+            Method::POST,
+            "/api/notes",
+            &alice,
+            Some(json!({"title":"Keep?","body":"x"})),
+        )
+        .await;
+    *note_id.lock().unwrap() = note["id"].as_str().unwrap().to_owned();
+
+    // Tool settings show the default.
+    let (_, tools) = t.json(Method::GET, "/api/tools", &alice, None).await;
+    let nd = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "note_delete")
+        .unwrap();
+    assert_eq!(
+        (nd["confirm"].as_bool(), nd["source"]["kind"].as_str()),
+        (Some(true), Some("builtin"))
+    );
+
+    let (_, conv) = t
+        .json(Method::POST, "/api/conversations", &alice, None)
+        .await;
+    let cid = conv["id"].as_str().unwrap().to_owned();
+    let send = {
+        let app = t.app.clone();
+        let (cid, alice) = (cid.clone(), alice.clone());
+        tokio::spawn(async move {
+            let req = Request::post(format!("/api/conversations/{cid}/messages"))
+                .header("authorization", format!("Bearer {alice}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"text":"delete my note"}).to_string()))
+                .unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+        })
+    };
+
+    // The reply pauses; a reload shows the pending approval.
+    let mut pending = Value::Null;
+    for _ in 0..100 {
+        let (_, c) = t
+            .json(
+                Method::GET,
+                &format!("/api/conversations/{cid}"),
+                &alice,
+                None,
+            )
+            .await;
+        if c["pending_approvals"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+        {
+            pending = c["pending_approvals"][0].clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(pending["name"], "note_delete", "{pending}");
+    assert_eq!(pending["call_id"], "call_9");
+    let (st, _) = t
+        .json(
+            Method::GET,
+            &format!("/api/notes/{}", note["id"].as_str().unwrap()),
+            &alice,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "not deleted before approval");
+
+    // Someone else can't answer it.
+    let bob = user(&core, &t, "bob", Role::User).await;
+    let (st, _) = t
+        .json(
+            Method::POST,
+            &format!("/api/conversations/{cid}/approvals/call_9"),
+            &bob,
+            Some(json!({"approve": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, _) = t
+        .json(
+            Method::POST,
+            &format!("/api/conversations/{cid}/approvals/call_9"),
+            &alice,
+            Some(json!({"approve": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let body = send.await.unwrap();
+    let events = sse_events(&body);
+    let types: Vec<&str> = events.iter().filter_map(|e| e["type"].as_str()).collect();
+    assert!(
+        types.contains(&"approval_required") && types.contains(&"approval_resolved"),
+        "{types:?}"
+    );
+    assert_eq!(types.last(), Some(&"done"));
+    let (st, _) = t
+        .json(
+            Method::GET,
+            &format!("/api/notes/{}", note["id"].as_str().unwrap()),
+            &alice,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "deleted after approval");
+
+    // Preferences: turn asking off, then reset to the default.
+    let (st, v) = t
+        .json(
+            Method::PUT,
+            "/api/tools/note_delete/prefs",
+            &alice,
+            Some(json!({"enabled": true, "confirm": false})),
+        )
+        .await;
+    assert_eq!((st, v["confirm"].as_bool()), (StatusCode::OK, Some(false)));
+    let (_, v) = t
+        .json(
+            Method::PUT,
+            "/api/tools/note_delete/prefs",
+            &alice,
+            Some(json!({"enabled": null, "confirm": null})),
+        )
+        .await;
+    assert_eq!(v["confirm"], true);
+
+    // Network policy is admin-only.
+    let (st, _) = t
+        .json(Method::GET, "/api/admin/network", &alice, None)
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, v) = t
+        .json(Method::GET, "/api/admin/network", &admin, None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        (
+            v["allow_user_private_urls"].as_bool(),
+            v["commands_allowed"].as_bool()
+        ),
+        (Some(false), Some(false))
+    );
 }
