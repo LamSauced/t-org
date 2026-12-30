@@ -22,10 +22,10 @@ jobs:
     steps:
       - name: Free disk space
         run: |
-          # Preinstalled toolchains this job doesn't use (~20 GB).
+          # Preinstalled toolchains this job doesn't use (~20 GB). Don't prune Docker
+          # images: container actions (cargo-deny) are built before the steps run.
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
-          sudo docker image prune --all --force > /dev/null || true
           df -h /
       - uses: actions/checkout@v4
       - name: System libraries (desktop app)
