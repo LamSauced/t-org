@@ -1,0 +1,41 @@
+# systemd unit for the t-org server (without Docker). Install:
+#   sudo install -m755 t-org-server /usr/local/bin/
+#   sudo useradd --system --home-dir /var/lib/t-org --create-home --shell /usr/sbin/nologin t-org
+#   sudo cp t-org.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo -u t-org t-org-server --data-dir /var/lib/t-org user add yourname --admin
+#   sudo systemctl enable --now t-org
+[Unit]
+Description=t-org organizer and assistant server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=t-org
+Group=t-org
+Environment=T_ORG_DATA_DIR=/var/lib/t-org
+# 127.0.0.1 behind a reverse proxy; 0.0.0.0:7700 to serve the LAN directly.
+Environment=T_ORG_BIND=127.0.0.1:7700
+Environment=RUST_LOG=info
+ExecStart=/usr/local/bin/t-org-server serve
+Restart=on-failure
+RestartSec=5
+
+# Hardening (relax if you enable --allow-commands and its tools need more).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/t-org
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

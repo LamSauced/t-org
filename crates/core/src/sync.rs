@@ -363,6 +363,10 @@ fn replace_group(
 
 // --------------------------------------------------------------- service
 
+/// Shown while Google/Microsoft sign-in is turned off.
+pub const OAUTH_WIP: &str = "Google and Microsoft calendar sync is a work in progress and isn't available yet; \
+     use a CalDAV account for now";
+
 impl Core {
     /// A client for the account. Google accounts use a bearer token that is
     /// refreshed (and saved) shortly before it expires, or when forced.
@@ -1233,6 +1237,9 @@ impl Core {
         provider: OAuthProvider,
         redirect_uri: Option<String>,
     ) -> Result<OAuthStart> {
+        if !self.config().oauth_sync {
+            return Err(Error::invalid(OAUTH_WIP));
+        }
         let oauth_provider = match provider {
             OAuthProvider::Google => self.google_config().await?.provider,
             OAuthProvider::Microsoft => self.microsoft_config().await?.provider,
@@ -2581,5 +2588,17 @@ mod tests {
             .find(|c| c.name == "Work")
             .expect("synced calendar kept");
         assert!(!work.read_only);
+    }
+
+    #[tokio::test]
+    async fn oauth_sync_is_off_unless_the_operator_enables_it() {
+        let core = testutil::core_with(crate::CoreConfig::default()).await;
+        let ctx = login(&core, "lam", Role::User).await;
+        let err = core
+            .start_oauth(&ctx, OAuthProvider::Microsoft, None)
+            .await
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("work in progress"), "{err}");
     }
 }

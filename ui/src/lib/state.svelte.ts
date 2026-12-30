@@ -11,6 +11,8 @@ import type { ChatSettings, ServerEvent, User } from "./types";
 export const session = $state({
   user: null as User | null,
   settings: null as ChatSettings | null,
+  /** Google/Microsoft sync is turned on by the operator (work in progress). */
+  oauthSync: false,
   ready: false,
 });
 
@@ -23,7 +25,8 @@ export async function loadSession(): Promise<void> {
     return;
   }
   try {
-    const [user, settings] = await Promise.all([api.me(), api.chatSettings()]);
+    const [user, settings, health] = await Promise.all([api.me(), api.chatSettings(), api.health().catch(() => null)]);
+    session.oauthSync = health?.oauth_sync ?? false;
     session.user = user;
     session.settings = settings;
     // First visit from this account: adopt the browser's time zone.

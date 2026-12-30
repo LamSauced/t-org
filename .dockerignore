@@ -1,0 +1,12 @@
+# Keep the build context small and free of local data/secrets.
+target
+**/node_modules
+ui/dist
+ui/e2e/out
+bins/t-org-desktop/gen
+data
+*.db
+*.db-wal
+*.db-shm
+master.key
+.git

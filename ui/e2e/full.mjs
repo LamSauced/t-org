@@ -204,7 +204,8 @@ try {
   check(carol.url().includes("#/chat"), "invited user registered and signed in");
   check((await carol.getByRole("link", { name: "Admin" }).count()) === 0, "regular user sees no Admin section");
   await admin.goto(`${BASE}/#/admin/server`);
-  await admin.getByRole("heading", { name: "Google Calendar sync" }).waitFor();
+  await admin.getByRole("heading", { name: "Google and Microsoft sync" }).waitFor();
+  check(await admin.getByText("Work in progress").isVisible(), "Google/Microsoft sync shown as work in progress");
   await shot(admin, "19-admin-server");
 
   // ------------------------------------------------------------------ phones

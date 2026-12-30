@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from "../../lib/api";
-  import { fail, toast } from "../../lib/state.svelte";
+  import { fail, session, toast } from "../../lib/state.svelte";
   import type { GoogleOAuthSettings, MicrosoftOAuthSettings, NetworkSettings } from "../../lib/types";
 
   let publicUrl = $state("");
@@ -12,13 +12,18 @@
 
   async function load() {
     try {
-      const [s, gs, ms, ns] = await Promise.all([api.serverSettings(), api.googleSettings(), api.microsoftSettings(), api.networkSettings()]);
+      const [s, gs, ms, ns] = await Promise.all([
+        api.serverSettings(),
+        session.oauthSync ? api.googleSettings() : null,
+        session.oauthSync ? api.microsoftSettings() : null,
+        api.networkSettings(),
+      ]);
       net = ns;
       publicUrl = s.public_url ?? "";
       google = gs;
       microsoft = ms;
-      g = { client_id: gs.client_id ?? "", client_secret: "" };
-      m = { client_id: ms.client_id ?? "", client_secret: "", tenant: ms.tenant };
+      if (gs) g = { client_id: gs.client_id ?? "", client_secret: "" };
+      if (ms) m = { client_id: ms.client_id ?? "", client_secret: "", tenant: ms.tenant };
     } catch (e) {
       fail(e);
     }
@@ -101,6 +106,15 @@
   </form>
 {/if}
 
+{#if !session.oauthSync}
+  <div class="card stack">
+    <h2>Google and Microsoft sync</h2>
+    <p class="muted small">
+      Work in progress: calendar sign-in with Google and Microsoft (Outlook) is built but not yet verified with the real services, so it's
+      turned off. Users can connect any CalDAV server meanwhile. The operator can try it with <code>--experimental-oauth-sync</code>.
+    </p>
+  </div>
+{:else}
 <form class="card stack" onsubmit={saveGoogle}>
   <h2>Google Calendar sync</h2>
   <p class="muted small">Create an OAuth client in Google Cloud (CalDAV API enabled). See docs/google-sync.md.</p>
@@ -127,6 +141,7 @@
   </label>
   <div><button class="primary" type="submit">Save</button> {#if microsoft?.configured}<span class="badge ok">configured</span>{/if}</div>
 </form>
+{/if}
 
 <style>
   .indent { margin-top: -0.4rem; padding-left: 1.6rem; }

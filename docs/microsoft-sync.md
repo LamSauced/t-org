@@ -1,5 +1,7 @@
 # Outlook / Microsoft 365 sync — admin setup
 
+> **Work in progress.** Built and tested against mocks only, not yet verified with the real service, so it's turned off: the app shows it as "coming soon". Start the server with `--experimental-oauth-sync` to try it.
+
 Microsoft has no CalDAV, so t-org syncs Outlook calendars through the
 **Microsoft Graph** API (v1.0) with OAuth 2.0 (authorization code + PKCE).
 Each server needs one app registration, made once by the admin.

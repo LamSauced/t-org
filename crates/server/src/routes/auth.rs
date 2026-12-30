@@ -18,6 +18,8 @@ pub struct Health {
     version: &'static str,
     /// True on a fresh install with no accounts: create an admin first.
     setup_required: bool,
+    /// Google/Microsoft calendar sign-in is enabled (work in progress).
+    oauth_sync: bool,
 }
 
 pub async fn health(State(s): State<AppState>) -> ApiResult<axum::Json<Health>> {
@@ -25,6 +27,7 @@ pub async fn health(State(s): State<AppState>) -> ApiResult<axum::Json<Health>> 
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
         setup_required: s.core.user_count().await? == 0,
+        oauth_sync: s.core.config().oauth_sync,
     }))
 }
 

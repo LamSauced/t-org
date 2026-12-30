@@ -266,3 +266,9 @@ Responsive from the start (mobile layout = same app). Connection layer abstracts
 
 - Should users be able to share calendars/notes with each other on the same server, or strict isolation only for now?
 - Is a Microsoft 365 / Outlook connector needed, or is Google + CalDAV enough for v1?
+
+**Deployment** (2026-12-30)
+- `Dockerfile` (Node UI stage → Rust build → Debian slim runtime, ~170 MB, non-root, `/data` volume, `FEATURES=slim` build arg), `deploy/compose.yaml` + `deploy/Caddyfile` (automatic HTTPS; `tls internal` for LAN), hardened `deploy/t-org.service`. Guide: docs/deploy.md.
+- Verified: image build and run, admin via `docker exec`, model download in the container, the compose stack over HTTPS with live server events through Caddy (no buffering).
+- Google/Microsoft sync turned off as work in progress (`CoreConfig::oauth_sync`, `--experimental-oauth-sync`; API refuses to start sign-in; UI shows "coming soon"; admin cards hidden).
+

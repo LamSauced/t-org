@@ -44,6 +44,9 @@ pub struct CoreConfig {
     pub allow_commands: bool,
     /// Where downloaded models live. Default: `models/` next to the database.
     pub models_dir: Option<std::path::PathBuf>,
+    /// Google and Microsoft calendar sign-in (work in progress; not yet
+    /// verified against the real services). Off: connecting is refused.
+    pub oauth_sync: bool,
 }
 
 impl Default for CoreConfig {
@@ -53,6 +56,7 @@ impl Default for CoreConfig {
             invite_ttl: jiff::SignedDuration::from_hours(24 * 7),
             allow_commands: false,
             models_dir: None,
+            oauth_sync: false,
         }
     }
 }
@@ -149,8 +153,13 @@ pub(crate) mod testutil {
         }
     }
 
+    /// Tests exercise everything, including the work-in-progress OAuth sync.
     pub async fn core() -> TestCore {
-        core_with(CoreConfig::default()).await
+        core_with(CoreConfig {
+            oauth_sync: true,
+            ..Default::default()
+        })
+        .await
     }
 
     pub async fn core_with(config: CoreConfig) -> TestCore {

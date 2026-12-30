@@ -13,8 +13,8 @@ On first start a launcher asks where t-org should run:
   on Linux). It listens on `127.0.0.1:7700` (next free port up to 7709), or on
   all interfaces with "Let other devices on my network connect", so phones and
   other computers can use it too. The first start creates the admin account and
-  downloads the built-in search model (~650 MB) in the background. Google and
-  Microsoft sign-in redirect to `http://127.0.0.1:<port>` unless a public URL is set.
+  downloads the built-in search model (~650 MB) in the background. (Google and
+  Microsoft sync, a work in progress, would redirect to `http://127.0.0.1:<port>`.)
 - **Connect to a t-org server**: enter its address (`192.168.1.20:7700`,
   `https://org.example.com`); the app checks it answers like a t-org server.
 
@@ -48,7 +48,7 @@ Installers (`.deb`, `.rpm`, AppImage, `.msi`/NSIS, `.dmg`) need the Tauri CLI:
 `cargo install tauri-cli --version '^2'` then `cargo tauri build` in
 `bins/t-org-desktop`, or push a `v*` tag: `.github/workflows/release.yml` builds
 all platforms with `tauri-action` (plus the headless server binaries) into a draft
-release. Installers are unsigned for now.
+release. Installers are unsigned for now (see docs/deploy.md → Clients for opening them).
 
 ## Tests
 

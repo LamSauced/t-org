@@ -8,6 +8,12 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 
+# Dependencies without debug info: full debug info made every debug binary
+# ~0.5 GB (candle, tokenizers, …), which filled CI runners' disks while linking
+# tests. Our own crates keep full debug info for debuggers and backtraces.
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -87,7 +87,10 @@ async fn browser_redirect_flow() {
     let core = Core::open(
         dir.path().join("db"),
         SecretBox::from_key(&[4; 32]),
-        CoreConfig::default(),
+        CoreConfig {
+            oauth_sync: true,
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -225,7 +228,10 @@ async fn microsoft_browser_redirect_flow() {
     let core = Core::open(
         dir.path().join("db"),
         SecretBox::from_key(&[6; 32]),
-        CoreConfig::default(),
+        CoreConfig {
+            oauth_sync: true,
+            ..Default::default()
+        },
     )
     .await
     .unwrap();

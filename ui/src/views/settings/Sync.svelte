@@ -2,7 +2,7 @@
   import Dialog from "../../components/Dialog.svelte";
   import Icon from "../../components/Icon.svelte";
   import { api } from "../../lib/api";
-  import { fail, toast } from "../../lib/state.svelte";
+  import { fail, session, toast } from "../../lib/state.svelte";
   import { fmtRelative } from "../../lib/time";
   import type { Calendar, DiscoveredCalendar, SyncAccount, SyncConflict } from "../../lib/types";
 
@@ -203,8 +203,13 @@
 <div class="card">
   <div class="row wrap">
     <h2 class="spacer">Calendar accounts</h2>
-    <button class="small" onclick={() => connect("google")} disabled={!!waitingFor}>Connect Google</button>
-    <button class="small" onclick={() => connect("microsoft")} disabled={!!waitingFor}>Connect Microsoft</button>
+    {#if session.oauthSync}
+      <button class="small" onclick={() => connect("google")} disabled={!!waitingFor}>Connect Google</button>
+      <button class="small" onclick={() => connect("microsoft")} disabled={!!waitingFor}>Connect Microsoft</button>
+    {:else}
+      <button class="small" disabled title="Work in progress: use CalDAV for now">Google · coming soon</button>
+      <button class="small" disabled title="Work in progress: use CalDAV for now">Microsoft · coming soon</button>
+    {/if}
     <button class="small primary" onclick={() => (davOpen = true)}><Icon name="plus" size={16} />CalDAV</button>
   </div>
   {#if waitingFor}
@@ -242,7 +247,9 @@
         {/if}
       </li>
     {:else}
-      <li class="muted small">No accounts yet. Connect Google, Microsoft (Outlook), or any CalDAV server (iCloud, Fastmail, Nextcloud…).</li>
+      <li class="muted small">
+        No accounts yet. Connect any CalDAV server (iCloud, Fastmail, Nextcloud, Radicale…).{#if !session.oauthSync} Google and Microsoft (Outlook) sync are coming later.{/if}
+      </li>
     {/each}
   </ul>
 </div>

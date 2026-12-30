@@ -1,6 +1,6 @@
 # TODO
 
-Open work as of 2026-12-29 (after M8: all planned milestones done). Milestone detail lives in PLAN.md.
+Open work as of 2026-12-30 (all planned milestones done; deployment docs + Docker in place). Milestone detail lives in PLAN.md.
 
 ## Milestones
 - [x] **M6 – Memory** (2026-12-29): see PLAN.md / docs/memory.md.
@@ -11,26 +11,31 @@ Open work as of 2026-12-29 (after M8: all planned milestones done). Milestone de
       and to keep tokens off the LAN in clear text. Short term: reverse proxy (e.g. Caddy) in front.
 
 ## Deployment
-- [ ] `docs/deploy.md`: build, install, systemd unit, reverse proxy (Caddy) example, backups
-      (`t-org.db` + `master.key`).
-- [ ] Packaging: Dockerfile; release artifacts exist via `.github/workflows/release.yml` (draft releases).
+- [x] `docs/deploy.md`: Docker Compose + Caddy (HTTPS), Docker alone, binary + systemd, LAN HTTPS, config, backups, upgrades.
+- [x] `Dockerfile` (+ `deploy/compose.yaml`, `deploy/Caddyfile`, `deploy/t-org.service`); image tested (build, run,
+      admin via `docker exec`, HTTPS + live events through Caddy).
+- [ ] Publish images (e.g. GHCR from `release.yml`) and multi-arch (arm64) builds.
 
 ## Desktop
 - [ ] Run the Windows and macOS builds (CI produces them; untested on real machines).
-- [ ] Code signing (Windows Authenticode, macOS Developer ID + notarization) so installers don't warn.
+- [ ] Later: code signing (Windows Authenticode, macOS Developer ID + notarization). Unsigned while testing.
 - [ ] Auto-update (tauri-plugin-updater + signed update manifests).
-- [ ] First push of the workflows to GitHub (never run yet): check `ci.yml` and `release.yml` pass.
+- [ ] CI: first `ci.yml` run hit a full runner disk while linking tests (lld SIGBUS); fixed by smaller debug
+      info (deps without it; CI line-tables-only), freeing ~20 GB of unused runner toolchains and checking the
+      slim build instead of building it (simulated: 4.1 GB total). Re-run and confirm; `release.yml` not run yet.
 
 ## Mobile
 - [ ] Run the Android CI job and install the APK on a phone (no Android SDK on the dev machine).
-- [ ] Add a signing key as repository secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`).
+- [ ] Later: a permanent signing key as repository secrets (`ANDROID_KEYSTORE_B64`, …). Until then CI signs
+      with a temporary key (Android can't install unsigned APKs; updates need an uninstall).
 - [ ] Verify push on iPhone (iOS 16.4+, Home Screen app) once the server is behind HTTPS.
 - [ ] Notifications with the Android app fully closed: Firebase Cloud Messaging (needs a Firebase project).
 - [ ] iOS app (Tauri iOS) if wanted; the Home Screen web app covers it for now.
 
 ## Needs outside setup
-- [ ] Verify Google sync against real Google (register an OAuth client; needs an HTTPS public URL).
-- [ ] Verify Microsoft sync against real Outlook (register an Entra app).
+- [ ] **Google and Microsoft sync (work in progress, turned off)**: verify against the real services
+      (Google OAuth client, Entra app; HTTPS public URL), then enable by default instead of
+      `--experimental-oauth-sync` and drop the "coming soon" UI.
 - [ ] Try other CalDAV servers (Fastmail, iCloud, Nextcloud); only Radicale is tested.
 
 ## Follow-ups

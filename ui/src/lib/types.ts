@@ -35,6 +35,8 @@ export interface Health {
   status: string;
   version: string;
   setup_required: boolean;
+  /** Google/Microsoft calendar sign-in enabled (work in progress). */
+  oauth_sync: boolean;
 }
 
 export interface ToolCall {

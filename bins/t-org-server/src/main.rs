@@ -28,6 +28,10 @@ struct Cli {
     /// this machine as the server's user. Off unless given here or in the config file.
     #[arg(long, env = "T_ORG_ALLOW_COMMANDS", global = true)]
     allow_commands: bool,
+    /// Enable Google/Microsoft calendar sign-in (work in progress: built
+    /// against mocks, not yet verified with the real services).
+    #[arg(long, env = "T_ORG_EXPERIMENTAL_OAUTH_SYNC", global = true)]
+    experimental_oauth_sync: bool,
     /// Where downloaded models are kept. Default: <data dir>/models.
     #[arg(long, env = "T_ORG_MODELS_DIR", global = true)]
     models_dir: Option<PathBuf>,
@@ -68,7 +72,7 @@ enum ConfigCmd {
     /// Set the externally reachable URL, e.g. https://org.example.com
     /// (needed for OAuth redirects). Pass "" to clear.
     PublicUrl { url: String },
-    /// Configure the Microsoft app registration used for Outlook/Microsoft 365 sync.
+    /// Configure the Microsoft app registration used for Outlook/Microsoft 365 sync (work in progress).
     Microsoft {
         #[arg(long)]
         client_id: String,
@@ -108,7 +112,7 @@ enum ConfigCmd {
         #[arg(long, requires = "gguf")]
         tokenizer: Option<PathBuf>,
     },
-    /// Configure the Google OAuth client used for Google Calendar sync.
+    /// Configure the Google OAuth client used for Google Calendar sync (work in progress).
     Google {
         #[arg(long)]
         client_id: String,
@@ -203,6 +207,7 @@ struct FileConfig {
     invite_ttl_hours: Option<u32>,
     allow_commands: Option<bool>,
     models_dir: Option<PathBuf>,
+    experimental_oauth_sync: Option<bool>,
 }
 
 fn project_dirs() -> Option<directories::ProjectDirs> {
@@ -227,6 +232,7 @@ async fn open_core(
     file: &FileConfig,
     allow_commands: bool,
     models_dir: Option<PathBuf>,
+    oauth_sync: bool,
 ) -> Result<Core> {
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("creating {}", data_dir.display()))?;
@@ -237,6 +243,7 @@ async fn open_core(
     let mut config = CoreConfig {
         allow_commands: allow_commands || file.allow_commands == Some(true),
         models_dir: models_dir.or_else(|| file.models_dir.clone()),
+        oauth_sync: oauth_sync || file.experimental_oauth_sync == Some(true),
         ..Default::default()
     };
     if let Some(d) = file.session_ttl_days {
@@ -279,7 +286,14 @@ async fn main() -> Result<()> {
         .or_else(|| file.data_dir.clone())
         .or_else(|| project_dirs().map(|d| d.data_dir().to_path_buf()))
         .context("could not determine a data directory; pass --data-dir")?;
-    let core = open_core(&data_dir, &file, cli.allow_commands, cli.models_dir.clone()).await?;
+    let core = open_core(
+        &data_dir,
+        &file,
+        cli.allow_commands,
+        cli.models_dir.clone(),
+        cli.experimental_oauth_sync,
+    )
+    .await?;
 
     match cli.cmd.unwrap_or(Cmd::Serve(ServeArgs::default())) {
         Cmd::Serve(args) => serve(core, &data_dir, args.bind.or(file.bind)).await,
@@ -677,6 +691,12 @@ async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
             tenant,
             client_secret_stdin,
         } => {
+            if !core.config().oauth_sync {
+                eprintln!(
+                    "note: Google/Microsoft sync is a work in progress and turned off; \
+                     settings are saved but users can't connect until the server runs with --experimental-oauth-sync"
+                );
+            }
             use torg_core::server_settings::MicrosoftOAuthInput;
             let secret = if client_secret_stdin {
                 Some(read_password(true)?.0)
@@ -711,6 +731,12 @@ async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
             client_id,
             client_secret_stdin,
         } => {
+            if !core.config().oauth_sync {
+                eprintln!(
+                    "note: Google/Microsoft sync is a work in progress and turned off; \
+                     settings are saved but users can't connect until the server runs with --experimental-oauth-sync"
+                );
+            }
             let secret = if client_secret_stdin {
                 Some(read_password(true)?.0)
             } else {
