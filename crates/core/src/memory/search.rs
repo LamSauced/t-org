@@ -30,7 +30,7 @@ const TOOLS_KEPT: usize = 10;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MemoryHit {
-    /// "note", "item" or "message".
+    /// "note", "item", "message" or "file" (working folder; `source_id` is "<user>:<path>").
     pub kind: String,
     pub source_id: String,
     pub conversation_id: Option<String>,
@@ -55,7 +55,8 @@ pub struct RecallRef {
 const LIVE: &str = "c.user_id = ?1 AND (
     (c.kind = 'note' AND EXISTS (SELECT 1 FROM notes n WHERE n.id = c.source_id)) OR
     (c.kind = 'item' AND EXISTS (SELECT 1 FROM cal_items i WHERE i.id = c.source_id)) OR
-    (c.kind = 'message' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = c.source_id)))";
+    (c.kind = 'message' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = c.source_id)) OR
+    c.kind = 'file')";
 
 /// Scores of the user's chunks against a query vector, best first.
 fn vector_candidates(
@@ -340,7 +341,7 @@ impl Core {
 /// The block added to the system prompt for recalled items.
 pub(crate) fn recall_block(hits: &[MemoryHit], tz: &jiff::tz::TimeZone) -> String {
     let mut s = String::from(
-        "\n\nPossibly relevant items from the user's own notes, calendar and earlier chats \
+        "\n\nPossibly relevant items from the user's own notes, calendar, files and earlier chats \
          (found automatically; they may be outdated or unrelated, so use them only if they help, \
          and don't mention this list unless asked):",
     );

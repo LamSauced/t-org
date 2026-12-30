@@ -1,4 +1,5 @@
-//! Keeping the index in step with notes, calendar items and messages, and
+//! Keeping the index in step with notes, calendar items and messages (files:
+//! see `files.rs`), and
 //! embedding what's new.
 
 use std::collections::HashMap;
@@ -22,7 +23,7 @@ const EMBED_PER_PASS: usize = 256;
 const IDLE: Duration = Duration::from_secs(60);
 const AFTER_ERROR: Duration = Duration::from_secs(120);
 
-pub(super) struct Chunk {
+pub(crate) struct Chunk {
     pub title: String,
     pub text: String,
 }
@@ -174,7 +175,7 @@ fn indexed_versions(tx: &Transaction<'_>, user: &str, kind: &str) -> Result<Hash
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn replace_source(
+pub(super) fn replace_source(
     tx: &Transaction<'_>,
     user: &str,
     kind: &str,
@@ -210,7 +211,7 @@ fn replace_source(
     Ok(())
 }
 
-fn drop_source(tx: &Transaction<'_>, kind: &str, id: &str) -> Result<()> {
+pub(super) fn drop_source(tx: &Transaction<'_>, kind: &str, id: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM memory_chunks WHERE kind = ?1 AND source_id = ?2",
         params![kind, id],
@@ -413,6 +414,9 @@ impl Core {
             }
             if let Err(e) = self.memory_reconcile().await {
                 tracing::warn!(error = %e, "memory index update failed");
+            }
+            if let Err(e) = self.memory_reconcile_files().await {
+                tracing::warn!(error = %e, "indexing working-folder files failed");
             }
             match self.memory_embed_pending().await {
                 Ok(n) => {

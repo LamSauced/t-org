@@ -3,11 +3,12 @@
   import Icon from "../components/Icon.svelte";
   import MessageView from "../components/MessageView.svelte";
   import { api, ApiError } from "../lib/api";
+  import { fileMarker, humanSize } from "../lib/attachments";
   import { notify } from "../lib/notify";
   import { readSse } from "../lib/sse";
   import { fail, navigate, router } from "../lib/state.svelte";
   import { fmtRelative } from "../lib/time";
-  import type { AgentEvent, ApprovalRequest, ChatMessage, Conversation } from "../lib/types";
+  import type { AgentEvent, ApprovalRequest, ChatMessage, Conversation, StoredFile } from "../lib/types";
 
   let conversations: Conversation[] = $state([]);
   let messages: ChatMessage[] = $state([]);
@@ -25,6 +26,23 @@
   let abort: AbortController | null = null;
 
   let input = $state("");
+  // Files uploaded for the next message.
+  let pending: StoredFile[] = $state([]);
+  let uploading = $state(false);
+  let picker: HTMLInputElement | undefined = $state();
+
+  async function attach(list: FileList | null) {
+    if (!list?.length) return;
+    uploading = true;
+    try {
+      for (const f of Array.from(list)) pending = [...pending, await api.uploadFile(f)];
+    } catch (e) {
+      fail(e);
+    } finally {
+      uploading = false;
+      if (picker) picker.value = "";
+    }
+  }
   let scroller: HTMLElement | undefined = $state();
   let textarea: HTMLTextAreaElement | undefined = $state();
 
@@ -160,10 +178,15 @@
   }
 
   async function send() {
-    const text = input.trim();
-    if (!text || busy) return;
+    const typed = input.trim();
+    if ((!typed && !pending.length) || busy || uploading) return;
+    const files = pending;
+    const text = [typed, files.map(fileMarker).join("\n")].filter(Boolean).join("\n\n");
     let id = currentId;
     error = "";
+    // Busy from the first keypress: a second Enter while a new conversation is
+    // being created must not start another one.
+    busy = true;
     try {
       if (!id) {
         const c = await api.createConversation();
@@ -175,15 +198,18 @@
         await tick();
       }
       input = "";
+      pending = [];
       resizeInput();
-      busy = true;
       abort = new AbortController();
       const resp = await api.sendMessage(id, text, abort.signal);
       await readSse<AgentEvent>(resp, onEvent, abort.signal);
     } catch (e) {
       if (!(e instanceof DOMException && e.name === "AbortError")) {
         error = e instanceof Error ? e.message : String(e);
-        if (!messages.some((m) => m.role === "user" && m.content === text)) input = text;
+        if (!messages.some((m) => m.role === "user" && m.content === text)) {
+          input = typed;
+          pending = files;
+        }
       }
     } finally {
       resetLive();
@@ -331,6 +357,16 @@
       </div>
     </div>
 
+    {#if pending.length || uploading}
+      <div class="pending">
+        {#each pending as f (f.id)}
+          <span class="chip"><Icon name="paperclip" size={14} />{f.filename} <span class="muted">{humanSize(f.size)}</span>
+            <button type="button" class="ghost icon tiny" aria-label={`Remove ${f.filename}`} onclick={() => (pending = pending.filter((p) => p.id !== f.id))}><Icon name="x" size={12} /></button>
+          </span>
+        {/each}
+        {#if uploading}<span class="muted small">Uploading…</span>{/if}
+      </div>
+    {/if}
     <form
       class="composer"
       onsubmit={(e) => {
@@ -338,6 +374,10 @@
         send();
       }}
     >
+      <input type="file" multiple hidden bind:this={picker} onchange={(e) => attach(e.currentTarget.files)} />
+      <button type="button" class="ghost icon attach" onclick={() => picker?.click()} disabled={uploading} aria-label="Attach files" title="Attach files">
+        <Icon name="paperclip" />
+      </button>
       <textarea
         bind:this={textarea}
         bind:value={input}
@@ -350,7 +390,7 @@
       {#if busy}
         <button type="button" class="icon" onclick={stop} aria-label="Stop" title="Stop"><Icon name="stop" /></button>
       {:else}
-        <button type="submit" class="primary icon" disabled={!input.trim()} aria-label="Send" title="Send"><Icon name="send" /></button>
+        <button type="submit" class="primary icon" disabled={(!input.trim() && !pending.length) || uploading} aria-label="Send" title="Send"><Icon name="send" /></button>
       {/if}
     </form>
   </section>
@@ -400,6 +440,9 @@
     margin: 0 auto;
     padding: 0.5rem 1rem 1rem;
   }
+  .pending { display: flex; flex-wrap: wrap; gap: 0.4rem; max-width: 800px; width: 100%; margin: 0 auto; padding: 0.25rem 1rem 0; }
+  .chip { display: inline-flex; align-items: center; gap: 0.3rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.3rem 0.15rem 0.6rem; font-size: 0.85rem; }
+  .chip .tiny { width: 22px; height: 22px; border-radius: 50%; padding: 0; }
   .composer textarea { min-height: 42px; max-height: 200px; resize: none; border-radius: 20px; padding: 0.6rem 1rem; }
   .composer button { border-radius: 50%; width: 42px; height: 42px; flex-shrink: 0; }
 

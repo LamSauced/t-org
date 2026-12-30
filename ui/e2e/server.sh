@@ -3,7 +3,7 @@
 # Users: admin/adminpass123 (admin), bob/bobpass1234. Provider: local Basalt (muse-glimmer);
 # override with MODEL_URL/MODEL (e.g. MODEL_URL=http://127.0.0.1:7733 MODEL=fake for the scripted model).
 # Started with --allow-commands; users may reach local addresses (for Radicale and the MCP fixture).
-# MCP fixture (HTTP, token t0k) on 7732: crates/core/tests/fixtures/mcp_server.py; fake model on 7733.
+# MCP fixture (HTTP, token t0k) on 7732: crates/core/tests/fixtures/mcp_server.py; fake model on 7733; fake SMTP on 7734.
 set -e
 cd "$(dirname "$0")/../.."
 D=target/e2e
@@ -11,6 +11,7 @@ D=target/e2e
 [ -f $D/radicale.pid ] && kill "$(cat $D/radicale.pid)" 2>/dev/null || true
 [ -f $D/mcp.pid ] && kill "$(cat $D/mcp.pid)" 2>/dev/null || true
 [ -f $D/fake.pid ] && kill "$(cat $D/fake.pid)" 2>/dev/null || true
+[ -f $D/smtp.pid ] && kill "$(cat $D/smtp.pid)" 2>/dev/null || true
 sleep 0.3
 rm -rf $D; mkdir -p $D
 # Throwaway CalDAV server for sync tests (user lam / davpass123) on port 7731.
@@ -23,6 +24,9 @@ echo $! > $D/mcp.pid
 # Scripted model (ui/e2e/fake_model.py) on 7733 for deterministic tool-call tests.
 python3 ui/e2e/fake_model.py 7733 > $D/fake.log 2>&1 &
 echo $! > $D/fake.pid
+# Fake SMTP server (password app-pass) on 7734; received mail in $D/mail.jsonl.
+python3 ui/e2e/fake_smtp.py 7734 "$D/mail.jsonl" > $D/smtp.log 2>&1 &
+echo $! > $D/smtp.pid
 B=(./target/debug/t-org-server --data-dir "$D")
 export RUST_LOG=warn
 # Downloaded models are shared between runs.

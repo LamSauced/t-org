@@ -833,6 +833,7 @@ impl Core {
             core: self,
             user: ctx,
             tz: &tz,
+            vision: false,
         };
         let mut reg = ToolRegistry::default();
         reg.add(def);
@@ -999,6 +1000,7 @@ mod tests {
             core,
             user: ctx,
             tz: &tz,
+            vision: false,
         };
         reg.run(
             &cx,

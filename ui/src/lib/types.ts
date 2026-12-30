@@ -85,6 +85,8 @@ export interface ApprovalRequest {
   name: string;
   title: string;
   arguments: string;
+  /** What the call would do, in plain language. */
+  summary: string | null;
   source: ToolSource | null;
   expires_at: string;
 }
@@ -210,6 +212,7 @@ export interface ProviderProfile {
   base_url: string;
   default_model: string | null;
   has_api_key: boolean;
+  vision: boolean;
   scope: "shared" | "personal";
   can_edit: boolean;
   created_at: string;
@@ -229,6 +232,77 @@ export interface ChatSettings {
   timezone: string | null;
   /** Bring relevant notes, calendar items and past chats into replies automatically. */
   recall: boolean;
+}
+
+export interface EmailAccount {
+  from_address: string;
+  from_name: string | null;
+  smtp_host: string;
+  smtp_port: number;
+  security: "tls" | "starttls" | "none";
+  username: string;
+  has_password: boolean;
+  updated_at: string;
+}
+
+export interface EmailAccountInput {
+  from_address: string;
+  from_name?: string;
+  smtp_host: string;
+  smtp_port?: number;
+  security: "tls" | "starttls" | "none";
+  username?: string;
+  password?: string;
+}
+
+export interface WorkspaceInfo {
+  enabled: boolean;
+  kind: "managed" | "folder";
+  path: string;
+  custom_allowed: boolean;
+}
+
+export interface WorkspaceVersion {
+  id: string;
+  path: string;
+  reason: "edit" | "delete" | "restore";
+  size: number;
+  created_at: string;
+  exists_now: boolean;
+}
+
+export interface WorkspaceEntry {
+  path: string;
+  name: string;
+  is_dir: boolean;
+  size: number;
+  modified: string | null;
+}
+
+export interface StoredFile {
+  id: string;
+  filename: string;
+  content_type: string;
+  size: number;
+  created_at: string;
+}
+
+export interface EmailDraft {
+  to: string[];
+  cc?: string[];
+  subject: string;
+  body: string;
+  format?: "markdown" | "plain";
+  attachments?: { filename: string; content_type: string; size: number }[];
+}
+
+export interface EmailBatch {
+  id: string;
+  status: "draft" | "sending" | "sent" | "partial" | "failed" | "discarded";
+  messages: EmailDraft[];
+  results: { ok: boolean; error?: string }[] | null;
+  created_at: string;
+  sent_at: string | null;
 }
 
 export interface PushSubscriptionInfo {
@@ -275,7 +349,7 @@ export interface MemoryStatus {
 }
 
 export interface MemoryHit {
-  kind: "note" | "item" | "message";
+  kind: "note" | "item" | "message" | "file";
   source_id: string;
   conversation_id: string | null;
   title: string;
@@ -285,7 +359,7 @@ export interface MemoryHit {
 }
 
 export interface RecallRef {
-  kind: "note" | "item" | "message";
+  kind: "note" | "item" | "message" | "file";
   id: string;
   title: string;
   similarity: number;

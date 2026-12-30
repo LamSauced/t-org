@@ -26,11 +26,13 @@ use crate::server_settings::{get, put};
 use crate::{Core, Error, Result};
 
 mod builtin;
+mod files;
 mod index;
 mod search;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use builtin::FileSpec;
 pub(crate) use search::recall_block;
 pub use search::{MemoryHit, RecallRef};
 

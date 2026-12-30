@@ -40,6 +40,10 @@ export async function raw(method: Method, path: string, body?: unknown, init: Re
   let payload: BodyInit | undefined;
   if (typeof body === "string") {
     payload = body;
+  } else if (body instanceof Blob) {
+    // A file upload: sent as is, with its own type.
+    if (body.type) headers.set("Content-Type", body.type);
+    payload = body;
   } else if (body !== undefined) {
     headers.set("Content-Type", "application/json");
     payload = JSON.stringify(body);
@@ -80,6 +84,15 @@ const q = (params: Record<string, string | number | boolean | undefined | null>)
   return str ? `?${str}` : "";
 };
 
+/** Save a response as a file (downloads are authenticated, so not a plain link). */
+async function download(path: string, name: string) {
+  const blob = await (await raw("GET", path)).blob();
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement("a"), { href: url, download: name.split("/").pop() ?? "file" });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export const api = {
   health: () => json<T.Health>("GET", "/api/health"),
 
@@ -100,9 +113,9 @@ export const api = {
   chatSettings: () => json<T.ChatSettings>("GET", "/api/me/chat-settings"),
   setChatSettings: (s: T.ChatSettings) => json<T.ChatSettings>("PUT", "/api/me/chat-settings", s),
   providers: () => json<T.ProviderProfile[]>("GET", "/api/providers"),
-  createProvider: (b: { name: string; base_url: string; api_key?: string; default_model?: string; shared?: boolean }) =>
+  createProvider: (b: { name: string; base_url: string; api_key?: string; default_model?: string; vision?: boolean; shared?: boolean }) =>
     json<T.ProviderProfile>("POST", "/api/providers", b),
-  updateProvider: (id: string, b: { name?: string; base_url?: string; api_key?: string; default_model?: string }) =>
+  updateProvider: (id: string, b: { name?: string; base_url?: string; api_key?: string; default_model?: string; vision?: boolean }) =>
     json<T.ProviderProfile>("PATCH", `/api/providers/${id}`, b),
   deleteProvider: (id: string) => json<void>("DELETE", `/api/providers/${id}`),
   models: (id: string) => json<T.ModelInfo[]>("GET", `/api/providers/${id}/models`),
@@ -178,6 +191,33 @@ export const api = {
   testCustomTool: (id: string, args: unknown) =>
     json<{ ok: boolean; output: string }>("POST", `/api/custom-tools/${id}/test`, { arguments: args }),
 
+  emailAccount: () => json<T.EmailAccount | null>("GET", "/api/email/account"),
+  setEmailAccount: (b: T.EmailAccountInput) => json<T.EmailAccount>("PUT", "/api/email/account", b),
+  deleteEmailAccount: () => json<void>("DELETE", "/api/email/account"),
+  testEmail: () => json<void>("POST", "/api/email/account/test"),
+  emailBatches: () => json<T.EmailBatch[]>("GET", "/api/email/batches"),
+  discardEmailBatch: (id: string) => json<void>("DELETE", `/api/email/batches/${id}`),
+  uploadFile: (f: File) => json<T.StoredFile>("POST", `/api/files?name=${encodeURIComponent(f.name)}`, f),
+  files: () => json<T.StoredFile[]>("GET", "/api/files"),
+  deleteFile: (id: string) => json<void>("DELETE", `/api/files/${id}`),
+  /** Save a file to the device (the download needs the auth header, so via a blob). */
+  downloadFile: async (id: string, name: string) => {
+    const blob = await (await raw("GET", `/api/files/${id}`)).blob();
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  workspace: () => json<T.WorkspaceInfo>("GET", "/api/workspace"),
+  setWorkspace: (b: { enabled: boolean; path?: string }) => json<T.WorkspaceInfo>("PUT", "/api/workspace", b),
+  workspaceEntries: (path: string) => json<T.WorkspaceEntry[]>("GET", `/api/workspace/entries?path=${encodeURIComponent(path)}`),
+  workspaceUpload: (path: string, f: File) => json<{ path: string }>("POST", `/api/workspace/file?path=${encodeURIComponent(path)}`, f),
+  workspaceDelete: (path: string) => json<void>("DELETE", `/api/workspace/file?path=${encodeURIComponent(path)}`),
+  workspaceDownload: (path: string) => download(`/api/workspace/file?path=${encodeURIComponent(path)}`, path),
+  workspaceVersions: (path = "") => json<T.WorkspaceVersion[]>("GET", `/api/workspace/versions?path=${encodeURIComponent(path)}`),
+  workspaceVersionPreview: (id: string) => json<{ summary: string }>("GET", `/api/workspace/versions/${id}/preview`),
+  workspaceRestore: (id: string) => json<{ path: string }>("POST", `/api/workspace/versions/${id}/restore`),
+  workspaceVersionDownload: (v: T.WorkspaceVersion) => download(`/api/workspace/versions/${v.id}`, v.path),
   pushKey: () => json<{ public_key: string }>("GET", "/api/push/key"),
   pushSubscriptions: () => json<T.PushSubscriptionInfo[]>("GET", "/api/push/subscriptions"),
   addPushSubscription: (sub: PushSubscriptionJSON) => json<T.PushSubscriptionInfo>("POST", "/api/push/subscriptions", sub),

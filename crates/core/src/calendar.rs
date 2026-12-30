@@ -1131,6 +1131,34 @@ impl Core {
         let refs: Vec<(ItemKind, &ItemData)> = items.iter().map(|i| (i.kind, &i.data)).collect();
         Ok(write_calendar(Some(&cal.name), &refs, Timestamp::now()))
     }
+
+    /// One event or task (with its edited occurrences) as an iCalendar file.
+    /// Returns `(summary, ics)`.
+    pub async fn export_item_ics(&self, ctx: &UserCtx, item_id: Uuid) -> Result<(String, String)> {
+        let item = self.get_item(ctx, item_id).await?;
+        let (cal, uid_s) = (item.calendar_id, item.data.uid.clone());
+        let items = self
+            .db()
+            .read(move |c| {
+                let mut stmt = c.prepare(&format!(
+                    "SELECT {ITEM_COLS} FROM cal_items WHERE calendar_id = ?1 AND json_extract(data, '$.uid') = ?2
+                     ORDER BY recurrence_id IS NOT NULL, rowid"
+                ))?;
+                let rows = stmt.query_map(params![cal.to_string(), uid_s], item_from_row)?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await?;
+        let items = if items.is_empty() {
+            vec![item.clone()]
+        } else {
+            items
+        };
+        let refs: Vec<(ItemKind, &ItemData)> = items.iter().map(|i| (i.kind, &i.data)).collect();
+        Ok((
+            item.data.summary.clone(),
+            write_calendar(None, &refs, Timestamp::now()),
+        ))
+    }
 }
 
 fn overlaps(

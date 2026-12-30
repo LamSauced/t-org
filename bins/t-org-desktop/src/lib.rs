@@ -118,18 +118,19 @@ async fn start_host(
     state: State<'_, AppState>,
     lan: bool,
     allow_commands: bool,
+    allow_folders: bool,
 ) -> CmdResult<LauncherState> {
     {
         let mut host = state.host.lock().await;
         let same = host
             .as_ref()
-            .is_some_and(|h| h.same_options(lan, allow_commands));
+            .is_some_and(|h| h.same_options(lan, allow_commands, allow_folders));
         if !same {
             if let Some(old) = host.take() {
                 old.stop().await;
             }
             *host = Some(
-                host::Host::start(&app, lan, allow_commands)
+                host::Host::start(&app, lan, allow_commands, allow_folders)
                     .await
                     .map_err(err)?,
             );
@@ -140,6 +141,7 @@ async fn start_host(
         c.mode = Some("host".into());
         c.lan = lan;
         c.allow_commands = allow_commands;
+        c.allow_folders = allow_folders;
         c.save(&app).map_err(err)?;
     }
     get_state(app, state).await

@@ -8,6 +8,8 @@ use crate::error::ApiError;
 mod admin;
 mod auth;
 mod chat;
+mod email;
+mod files;
 mod me;
 mod memory;
 mod organizer;
@@ -15,6 +17,7 @@ mod providers;
 mod push;
 mod sync;
 mod tools;
+mod workspace;
 
 pub fn api() -> Router<AppState> {
     Router::new()
@@ -60,6 +63,45 @@ pub fn api() -> Router<AppState> {
             post(tools::decide),
         )
         .route("/memory/search", get(memory::search))
+        .route(
+            "/email/account",
+            get(email::get_account)
+                .put(email::put_account)
+                .delete(email::delete_account),
+        )
+        .route("/email/account/test", post(email::test))
+        .route(
+            "/files",
+            get(files::list)
+                .post(files::upload)
+                .layer(DefaultBodyLimit::max(
+                    torg_core::files::MAX_FILE_BYTES + 64 * 1024,
+                )),
+        )
+        .route("/files/{id}", get(files::download).delete(files::delete))
+        .route("/workspace", get(workspace::get).put(workspace::put))
+        .route("/workspace/entries", get(workspace::entries))
+        .route("/workspace/versions", get(workspace::versions))
+        .route("/workspace/versions/{id}", get(workspace::version_download))
+        .route(
+            "/workspace/versions/{id}/preview",
+            get(workspace::version_preview),
+        )
+        .route(
+            "/workspace/versions/{id}/restore",
+            post(workspace::version_restore),
+        )
+        .route(
+            "/workspace/file",
+            get(workspace::download)
+                .post(workspace::upload)
+                .delete(workspace::delete)
+                .layer(DefaultBodyLimit::max(
+                    torg_core::files::MAX_FILE_BYTES + 64 * 1024,
+                )),
+        )
+        .route("/email/batches", get(email::batches))
+        .route("/email/batches/{id}", delete(email::discard))
         .route("/push/key", get(push::key))
         .route("/push/subscriptions", get(push::list).post(push::subscribe))
         .route("/push/subscriptions/{id}", delete(push::unsubscribe))

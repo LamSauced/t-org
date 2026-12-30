@@ -209,6 +209,16 @@ fn message_json(m: &Message) -> Value {
             "tool_call_id": m.tool_call_id.as_deref().unwrap_or_default(),
             "content": m.content,
         }),
+        Role::User if !m.images.is_empty() => {
+            // OpenAI-style content parts: the text, then each image.
+            let mut parts = vec![json!({ "type": "text", "text": m.content })];
+            parts.extend(
+                m.images
+                    .iter()
+                    .map(|url| json!({ "type": "image_url", "image_url": { "url": url } })),
+            );
+            json!({ "role": "user", "content": parts })
+        }
         role => json!({ "role": role.as_str(), "content": m.content }),
     }
 }
@@ -552,6 +562,26 @@ mod tests {
         );
         assert!(normalize_base_url("ftp://h").is_err());
         assert!(normalize_base_url("not a url").is_err());
+    }
+
+    #[test]
+    fn user_images_become_content_parts() {
+        let mut m = Message::user("what is this?");
+        m.images = vec!["data:image/jpeg;base64,AAAA".into()];
+        let req = ChatRequest {
+            model: "m".into(),
+            messages: vec![m, Message::user("plain")],
+            ..Default::default()
+        };
+        let b = build_body(&req);
+        assert_eq!(
+            b["messages"][0]["content"],
+            serde_json::json!([
+                { "type": "text", "text": "what is this?" },
+                { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,AAAA" } },
+            ])
+        );
+        assert_eq!(b["messages"][1]["content"], "plain");
     }
 
     #[test]

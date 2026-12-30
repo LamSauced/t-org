@@ -14,6 +14,8 @@ pub struct DesktopConfig {
     pub lan: bool,
     /// Hosting: allow command MCP servers and shell tools.
     pub allow_commands: bool,
+    /// Hosting: let the admin point the assistant's working folder at any folder here.
+    pub allow_folders: bool,
 }
 
 impl DesktopConfig {

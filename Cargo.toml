@@ -14,6 +14,22 @@ rust-version = "1.95"
 [profile.dev.package."*"]
 debug = false
 
+# OCR is unusably slow unoptimized (ocrs README): optimize it even in debug builds.
+[profile.dev.package.ocrs]
+opt-level = 3
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-imageproc]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

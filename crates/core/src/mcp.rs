@@ -1075,6 +1075,7 @@ mod tests {
             core,
             user: ctx,
             tz: &tz,
+            vision: false,
         };
         reg.run(
             &cx,

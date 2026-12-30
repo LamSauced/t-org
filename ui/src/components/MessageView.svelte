@@ -1,5 +1,9 @@
 <script lang="ts">
+  import { api } from "../lib/api";
+  import { humanSize, splitAttachments } from "../lib/attachments";
   import { renderMarkdown } from "../lib/markdown";
+  import { fail } from "../lib/state.svelte";
+  import Icon from "./Icon.svelte";
   import type { ApprovalRequest, ChatMessage, RecallRef } from "../lib/types";
   import ToolCard from "./ToolCard.svelte";
 
@@ -18,14 +22,27 @@
     streaming?: boolean;
   } = $props();
 
+  const parts = $derived(message.role === "user" ? splitAttachments(message.content) : { text: message.content, files: [] });
   const meta = $derived((message.meta ?? {}) as { error?: string; cancelled?: boolean; model?: string; recalled?: RecallRef[] });
-  const recallHref = (r: RecallRef) => (r.kind === "note" ? `#/notes/${r.id}` : r.kind === "item" ? "#/calendar" : null);
+  const recallHref = (r: RecallRef) =>
+    r.kind === "note" ? `#/notes/${r.id}` : r.kind === "item" ? "#/calendar" : r.kind === "file" ? "#/settings/files" : null;
 
 
 </script>
 
 {#if message.role === "user"}
-  <div class="msg user"><div class="bubble">{message.content}</div></div>
+  <div class="msg user">
+    {#if parts.text}<div class="bubble">{parts.text}</div>{/if}
+    {#if parts.files.length}
+      <div class="files">
+        {#each parts.files as f (f.id)}
+          <button class="file" onclick={() => api.downloadFile(f.id, f.name).catch(fail)} title="Download">
+            <Icon name="paperclip" size={14} />{f.name} <span class="muted">{humanSize(f.size)}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
 {:else if message.role === "assistant"}
   <div class="msg assistant">
     {#if meta.recalled?.length}
@@ -56,6 +73,8 @@
 {/if}
 
 <style>
+  .files { display: flex; flex-wrap: wrap; gap: 0.35rem; justify-content: flex-end; }
+  .file { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; border-radius: 999px; padding: 0.2rem 0.6rem; }
   .recalled { font-size: 0.8rem; color: var(--muted); }
   .recalled summary { cursor: pointer; }
   .recalled ul { margin: 0.25rem 0 0; padding-left: 1.2rem; }

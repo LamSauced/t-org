@@ -33,12 +33,24 @@ pub struct ToolCx<'a> {
     pub core: &'a Core,
     pub user: &'a UserCtx,
     pub tz: &'a jiff::tz::TimeZone,
+    /// The chat model accepts images (its provider is marked as vision-capable).
+    pub vision: bool,
 }
 
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     /// Run with parsed JSON-object arguments. `Err` is a message shown to the model.
     fn call<'a>(&'a self, cx: &'a ToolCx<'a>, args: Value) -> BoxFuture<'a, Result<Value, String>>;
+
+    /// A plain-language summary of what a call would do, for approval prompts
+    /// (e.g. "Delete note \"Groceries\""). `None`: the prompt shows the arguments.
+    fn describe<'a>(
+        &'a self,
+        _cx: &'a ToolCx<'a>,
+        _args: &'a Value,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
 }
 
 /// Where a tool comes from.
@@ -140,6 +152,21 @@ impl ToolRegistry {
             ToolSource::Builtin,
             false,
         ));
+        r.add(ToolDef::new(
+            Arc::new(crate::files::FileList),
+            ToolSource::Builtin,
+            false,
+        ));
+        r.add(ToolDef::new(
+            Arc::new(crate::files::FileRead),
+            ToolSource::Builtin,
+            false,
+        ));
+        r.add(ToolDef::new(
+            Arc::new(crate::vision::ViewImage),
+            ToolSource::Builtin,
+            false,
+        ));
         organizer::register(&mut r);
         r
     }
@@ -219,6 +246,17 @@ impl ToolRegistry {
 
     pub fn source(&self, name: &str) -> Option<&ToolSource> {
         self.get(name).map(|e| &e.def.source)
+    }
+
+    /// Summary of a call for its approval prompt (see [`Tool::describe`]).
+    pub async fn describe(&self, cx: &ToolCx<'_>, call: &ToolCall) -> Option<String> {
+        let e = self.get(&call.name)?;
+        let args = parse_args(&call.arguments).ok()?;
+        let tool = e.def.tool.clone();
+        tokio::time::timeout(Duration::from_secs(5), tool.describe(cx, &args))
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Execute a model-requested call. Returns `(ok, content for the model)`.
@@ -302,6 +340,12 @@ impl Core {
     pub async fn tool_registry(&self, ctx: &UserCtx) -> Result<ToolRegistry> {
         let mut r = ToolRegistry::builtin();
         for def in custom::defs_for(self, ctx).await? {
+            r.add(def);
+        }
+        for def in self.workspace_tool_defs(ctx).await? {
+            r.add(def);
+        }
+        for def in self.email_tool_defs(ctx).await? {
             r.add(def);
         }
         for def in self.mcp_tool_defs(ctx).await? {

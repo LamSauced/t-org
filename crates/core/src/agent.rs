@@ -41,6 +41,8 @@ pub struct ApprovalRequest {
     pub title: String,
     /// The call's arguments as the model sent them (JSON text).
     pub arguments: String,
+    /// What the call would do, in plain language (when the tool can say).
+    pub summary: Option<String>,
     pub source: Option<ToolSource>,
     pub expires_at: jiff::Timestamp,
 }
@@ -511,6 +513,9 @@ impl Run<'_> {
         let stored = self.core.db().read(move |c| load_messages(c, cid)).await?;
         let mut history = vec![Message::system(self.system.clone())];
         history.extend(to_model_history(&stored));
+        if self.profile.vision {
+            self.core.attach_recent_images(self.ctx, &mut history).await;
+        }
         let tools = self.core.tool_registry(self.ctx).await?;
         let tz = self.settings.tz();
 
@@ -616,13 +621,18 @@ impl Run<'_> {
                 core: self.core,
                 user: self.ctx,
                 tz: &tz,
+                vision: self.profile.vision,
             };
+            // Images a view_image call showed: sent as a user message after the results
+            // (tool results can only carry text).
+            let mut viewed: Vec<(String, String)> = Vec::new();
             for call in &tool_calls {
                 let mut approval = None;
                 let (ok, content) = if *self.cancel.borrow() {
                     (false, "error: cancelled by the user".to_owned())
                 } else if tools.needs_confirm(&call.name) {
-                    let d = self.ask(&tools, call).await;
+                    let summary = tools.describe(&cx, call).await;
+                    let d = self.ask(&tools, call, summary).await;
                     approval = Some(d.as_str());
                     match d {
                         Decision::Approved => tools.run(&cx, call).await,
@@ -654,6 +664,21 @@ impl Run<'_> {
                 })
                 .await?;
                 history.push(Message::tool_result(call.id.clone(), content));
+                if ok && self.profile.vision && call.name == crate::vision::VIEW_IMAGE {
+                    match self.core.viewed_image(self.ctx, &call.arguments).await {
+                        Ok(v) => viewed.push(v),
+                        Err(e) => tracing::warn!(error = %e, "viewed image couldn't be prepared"),
+                    }
+                }
+            }
+            if !viewed.is_empty() {
+                let names: Vec<&str> = viewed.iter().map(|(n, _)| n.as_str()).collect();
+                let mut m = Message::user(format!(
+                    "[The image(s) you asked to view: {}]",
+                    names.join(", ")
+                ));
+                m.images = viewed.into_iter().map(|(_, url)| url).collect();
+                history.push(m);
             }
             if *self.cancel.borrow() {
                 return Ok((usage, true));
@@ -666,13 +691,19 @@ impl Run<'_> {
 
     /// Pause until the user approves or denies `call` (or the turn is
     /// cancelled, or nobody answers within [`APPROVAL_TIMEOUT`]).
-    async fn ask(&mut self, tools: &ToolRegistry, call: &torg_providers::ToolCall) -> Decision {
+    async fn ask(
+        &mut self,
+        tools: &ToolRegistry,
+        call: &torg_providers::ToolCall,
+        summary: Option<String>,
+    ) -> Decision {
         let (reply, answer) = oneshot::channel();
         let request = ApprovalRequest {
             call_id: call.id.clone(),
             name: call.name.clone(),
             title: tools.title(&call.name),
             arguments: call.arguments.clone(),
+            summary,
             source: tools.source(&call.name).cloned(),
             expires_at: jiff::Timestamp::now()
                 .checked_add(jiff::SignedDuration::try_from(APPROVAL_TIMEOUT).unwrap_or_default())
@@ -808,6 +839,11 @@ pub(crate) mod tests {
                 requests: Default::default(),
             })
         }
+
+        /// Queue another reply (when it depends on ids created after setup).
+        pub(crate) fn push(&self, reply: Script) {
+            self.replies.lock().unwrap().push_back(reply);
+        }
     }
 
     impl ChatProvider for Scripted {
@@ -849,7 +885,7 @@ pub(crate) mod tests {
         ])
     }
 
-    fn call_named(name: &str, args: &str) -> Script {
+    pub(crate) fn call_named(name: &str, args: &str) -> Script {
         Script::Events(vec![ChatEvent::Finished(Finished {
             finish_reason: FinishReason::ToolCalls,
             tool_calls: vec![ToolCall {
@@ -1075,6 +1111,14 @@ pub(crate) mod tests {
     pub(crate) async fn setup(
         script: Vec<Script>,
     ) -> (testutil::TestCore, Arc<Scripted>, UserCtx, Uuid) {
+        setup_with(script, false).await
+    }
+
+    /// [`setup`], with the provider marked as vision-capable or not.
+    pub(crate) async fn setup_with(
+        script: Vec<Script>,
+        vision: bool,
+    ) -> (testutil::TestCore, Arc<Scripted>, UserCtx, Uuid) {
         let core = testutil::core().await;
         let p = Scripted::new(script);
         core.set_provider(p.clone());
@@ -1086,6 +1130,7 @@ pub(crate) mod tests {
                 base_url: "http://localhost:8080".into(),
                 api_key: None,
                 default_model: Some("amuse-glummer".into()),
+                vision,
                 shared: true,
             },
         )

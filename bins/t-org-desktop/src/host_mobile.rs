@@ -16,6 +16,7 @@ impl Host {
         _app: &AppHandle,
         _lan: bool,
         _allow_commands: bool,
+        _allow_folders: bool,
     ) -> anyhow::Result<Self> {
         anyhow::bail!("running t-org on a phone isn't supported; connect to a t-org server")
     }
@@ -24,7 +25,7 @@ impl Host {
         match *self {}
     }
 
-    pub fn same_options(&self, _lan: bool, _allow_commands: bool) -> bool {
+    pub fn same_options(&self, _lan: bool, _allow_commands: bool, _allow_folders: bool) -> bool {
         match *self {}
     }
 

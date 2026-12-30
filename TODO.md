@@ -38,9 +38,24 @@ Open work as of 2026-12-30 (all planned milestones done; deployment docs + Docke
       `--experimental-oauth-sync` and drop the "coming soon" UI.
 - [ ] Try other CalDAV servers (Fastmail, iCloud, Nextcloud); only Radicale is tested.
 
+## Email (built 2026-12-30)
+- [x] SMTP account per user, draft → approve → send batches (docs/email.md).
+- [x] Attachments (uploaded files, notes, events as .ics, text files) and HTML (Markdown → safe HTML).
+- [ ] Inline images; reading the inbox (IMAP) if wanted; Gmail/Outlook sign-in instead of app passwords
+      once the OAuth work is done.
+
+## Files (built 2026-12-30)
+- [x] Assistant reads uploads (text, PDF, DOCX, ODT) and works in a per-user folder (docs/files.md).
+- [x] Spreadsheets (XLSX/XLS/ODS), slides (PPTX/ODP), OCR for images and scanned PDFs (ocrs, in-process).
+- [x] Images for vision models (per-provider switch, `view_image`); OCR text for the others.
+- [x] Working-folder files in memory; earlier versions listed and restorable (UI + assistant, ask first).
+- [ ] Follow-ups: CCITT/JBIG2 scans (fax-style PDFs); OCR languages beyond Latin script; auto-detect vision
+      from the server's model list (llama.cpp reports `input_modalities`); indexing uploads (not just the
+      folder) into memory; image thumbnails in chat; watching a custom folder for changes instead of rescanning.
+
 ## Follow-ups
 - MCP: resources and prompts, OAuth for remote servers, `tools/list_changed` (manual reconnect for now).
-- Approvals: human-readable summaries ("Delete note 'Old shopping list'") instead of raw JSON.
+- Approvals: summaries exist for deletes and email; MCP and custom tools still show raw arguments.
 - Calendar: complete one instance of a recurring task, "this and following" edits, Graph delta queries,
   drag-to-move, VTIMEZONE blocks in exports.
 - Chat: per-conversation model picker, context-window-aware history trimming, offline editing.

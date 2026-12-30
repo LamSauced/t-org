@@ -28,6 +28,10 @@ struct Cli {
     /// this machine as the server's user. Off unless given here or in the config file.
     #[arg(long, env = "T_ORG_ALLOW_COMMANDS", global = true)]
     allow_commands: bool,
+    /// Let admins point their working folder at any directory on this machine
+    /// (the assistant reads and writes files there as the server's user).
+    #[arg(long, env = "T_ORG_ALLOW_FOLDERS", global = true)]
+    allow_folders: bool,
     /// Enable Google/Microsoft calendar sign-in (work in progress: built
     /// against mocks, not yet verified with the real services).
     #[arg(long, env = "T_ORG_EXPERIMENTAL_OAUTH_SYNC", global = true)]
@@ -138,6 +142,9 @@ enum ProviderCmd {
         /// Read an API key from stdin.
         #[arg(long)]
         api_key_stdin: bool,
+        /// The model accepts images (send attached images to it).
+        #[arg(long)]
+        vision: bool,
     },
     /// List shared providers.
     List,
@@ -208,6 +215,7 @@ struct FileConfig {
     allow_commands: Option<bool>,
     models_dir: Option<PathBuf>,
     experimental_oauth_sync: Option<bool>,
+    allow_folders: Option<bool>,
 }
 
 fn project_dirs() -> Option<directories::ProjectDirs> {
@@ -233,6 +241,7 @@ async fn open_core(
     allow_commands: bool,
     models_dir: Option<PathBuf>,
     oauth_sync: bool,
+    allow_folders: bool,
 ) -> Result<Core> {
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("creating {}", data_dir.display()))?;
@@ -244,6 +253,7 @@ async fn open_core(
         allow_commands: allow_commands || file.allow_commands == Some(true),
         models_dir: models_dir.or_else(|| file.models_dir.clone()),
         oauth_sync: oauth_sync || file.experimental_oauth_sync == Some(true),
+        allow_folders: allow_folders || file.allow_folders == Some(true),
         ..Default::default()
     };
     if let Some(d) = file.session_ttl_days {
@@ -292,6 +302,7 @@ async fn main() -> Result<()> {
         cli.allow_commands,
         cli.models_dir.clone(),
         cli.experimental_oauth_sync,
+        cli.allow_folders,
     )
     .await?;
 
@@ -509,6 +520,7 @@ async fn provider_cmd(core: &Core, cmd: ProviderCmd) -> Result<()> {
             base_url,
             model,
             api_key_stdin,
+            vision,
         } => {
             let api_key = if api_key_stdin {
                 Some(read_password(true)?.0)
@@ -525,6 +537,7 @@ async fn provider_cmd(core: &Core, cmd: ProviderCmd) -> Result<()> {
                         base_url,
                         api_key,
                         default_model: model,
+                        vision,
                         shared: true,
                     },
                 )

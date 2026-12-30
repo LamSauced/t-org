@@ -17,6 +17,7 @@ pub struct Host {
     url: String,
     lan: bool,
     allow_commands: bool,
+    allow_folders: bool,
     shutdown: oneshot::Sender<()>,
     task: tauri::async_runtime::JoinHandle<()>,
 }
@@ -27,7 +28,12 @@ pub fn data_dir(app: &AppHandle) -> anyhow::Result<PathBuf> {
 }
 
 impl Host {
-    pub async fn start(app: &AppHandle, lan: bool, allow_commands: bool) -> anyhow::Result<Self> {
+    pub async fn start(
+        app: &AppHandle,
+        lan: bool,
+        allow_commands: bool,
+        allow_folders: bool,
+    ) -> anyhow::Result<Self> {
         let dir = data_dir(app)?;
         std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
         let secrets = SecretBox::load_or_create(&dir.join("master.key"))?;
@@ -36,6 +42,7 @@ impl Host {
             secrets,
             CoreConfig {
                 allow_commands,
+                allow_folders,
                 // Shared model cache (as for the CLI); default: next to the database.
                 models_dir: std::env::var_os("T_ORG_MODELS_DIR").map(PathBuf::from),
                 ..Default::default()
@@ -101,6 +108,7 @@ impl Host {
             url: format!("http://127.0.0.1:{port}"),
             lan,
             allow_commands,
+            allow_folders,
             shutdown: tx,
             task,
         })
@@ -110,8 +118,10 @@ impl Host {
         &self.url
     }
 
-    pub fn same_options(&self, lan: bool, allow_commands: bool) -> bool {
-        self.lan == lan && self.allow_commands == allow_commands
+    pub fn same_options(&self, lan: bool, allow_commands: bool, allow_folders: bool) -> bool {
+        self.lan == lan
+            && self.allow_commands == allow_commands
+            && self.allow_folders == allow_folders
     }
 
     /// No accounts yet: the launcher asks for the first (admin) one.

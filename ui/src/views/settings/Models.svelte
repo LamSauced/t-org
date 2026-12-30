@@ -8,7 +8,7 @@
   let providers: ProviderProfile[] = $state([]);
   let open = $state(false);
   let editing: ProviderProfile | null = $state(null);
-  let f = $state({ name: "", base_url: "", api_key: "", default_model: "", shared: false });
+  let f = $state({ name: "", base_url: "", api_key: "", default_model: "", vision: false, shared: false });
   let testing: string | null = $state(null);
 
   const isAdmin = $derived(session.user?.role === "admin");
@@ -26,13 +26,13 @@
 
   function add() {
     editing = null;
-    f = { name: "", base_url: "", api_key: "", default_model: "", shared: false };
+    f = { name: "", base_url: "", api_key: "", default_model: "", vision: false, shared: false };
     open = true;
   }
 
   function edit(p: ProviderProfile) {
     editing = p;
-    f = { name: p.name, base_url: p.base_url, api_key: "", default_model: p.default_model ?? "", shared: p.scope === "shared" };
+    f = { name: p.name, base_url: p.base_url, api_key: "", default_model: p.default_model ?? "", vision: p.vision, shared: p.scope === "shared" };
     open = true;
   }
 
@@ -43,10 +43,11 @@
           name: f.name,
           base_url: f.base_url,
           default_model: f.default_model,
+          vision: f.vision,
           ...(f.api_key ? { api_key: f.api_key } : {}),
         });
       } else {
-        await api.createProvider({ name: f.name, base_url: f.base_url, api_key: f.api_key || undefined, default_model: f.default_model || undefined, shared: f.shared });
+        await api.createProvider({ name: f.name, base_url: f.base_url, api_key: f.api_key || undefined, default_model: f.default_model || undefined, vision: f.vision, shared: f.shared });
       }
       open = false;
       await load();
@@ -97,7 +98,7 @@
       <li class="row wrap">
         <div class="spacer">
           <strong>{p.name}</strong> <span class={["badge", p.scope === "shared" ? "accent" : ""]}>{p.scope}</span>
-          <div class="muted small">{p.base_url}{p.default_model ? ` · ${p.default_model}` : ""}{p.has_api_key ? " · key set" : ""}</div>
+          <div class="muted small">{p.base_url}{p.default_model ? ` · ${p.default_model}` : ""}{p.has_api_key ? " · key set" : ""}{p.vision ? " · sees images" : ""}</div>
         </div>
         <button class="small" onclick={() => test(p)} disabled={testing === p.id}>{testing === p.id ? "Testing…" : "Test"}</button>
         {#if p.can_edit}
@@ -127,6 +128,10 @@
       <input type="password" bind:value={f.api_key} autocomplete="off" />
     </label>
     <label><span>Default model</span><input bind:value={f.default_model} placeholder="e.g. llama3.1:8b" /></label>
+    <label class="check">
+      <input type="checkbox" bind:checked={f.vision} /> The model can see images
+    </label>
+    <p class="small muted hint">Turn on for vision models (e.g. Gemma 3, Qwen2.5-VL, GPT-4o): attached images are sent to them. Other models get the text found in images instead.</p>
     {#if isAdmin && !editing}<label class="check"><input type="checkbox" bind:checked={f.shared} /> Shared with all users</label>{/if}
   </form>
   {#snippet footer()}

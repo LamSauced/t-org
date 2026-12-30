@@ -57,6 +57,8 @@ pub struct ProviderProfile {
     pub base_url: String,
     pub default_model: Option<String>,
     pub has_api_key: bool,
+    /// The model accepts images.
+    pub vision: bool,
     pub scope: Scope,
     /// Whether the requesting user may edit or delete this profile.
     pub can_edit: bool,
@@ -76,6 +78,8 @@ pub struct NewProvider {
     pub api_key: Option<String>,
     #[serde(default)]
     pub default_model: Option<String>,
+    #[serde(default)]
+    pub vision: bool,
     /// Create a shared profile (admins only).
     #[serde(default)]
     pub shared: bool,
@@ -89,9 +93,10 @@ pub struct ProviderPatch {
     pub api_key: Option<String>,
     /// New default model; an empty string clears it.
     pub default_model: Option<String>,
+    pub vision: Option<bool>,
 }
 
-const COLS: &str = "id, owner_id, name, kind, base_url, api_key_enc IS NOT NULL, default_model, created_at, updated_at";
+const COLS: &str = "id, owner_id, name, kind, base_url, api_key_enc IS NOT NULL, default_model, created_at, updated_at, vision";
 
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProviderProfile> {
     let owner_id = opt_uuid_at(r, 1)?;
@@ -102,6 +107,7 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProviderProfile> {
         base_url: r.get(4)?,
         has_api_key: r.get(5)?,
         default_model: r.get(6)?,
+        vision: r.get(9)?,
         scope: if owner_id.is_some() {
             Scope::Personal
         } else {
@@ -204,12 +210,13 @@ impl Core {
         let id = Uuid::now_v7();
         let key = self.encrypt_key(id, new.api_key.as_deref())?;
         let kind = new.kind;
+        let vision = new.vision;
         self.db()
             .write(move |c| {
                 let now = now_ms();
                 c.execute(
-                    "INSERT INTO providers (id, owner_id, name, kind, base_url, api_key_enc, default_model, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                    "INSERT INTO providers (id, owner_id, name, kind, base_url, api_key_enc, default_model, created_at, updated_at, vision)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
                     params![
                         id.to_string(),
                         owner.map(|o| o.to_string()),
@@ -218,7 +225,8 @@ impl Core {
                         base_url,
                         key,
                         model,
-                        now
+                        now,
+                        vision
                     ],
                 )?;
                 Ok(c.query_row(&format!("SELECT {COLS} FROM providers WHERE id = ?1"), [id.to_string()], from_row)?)
@@ -348,6 +356,12 @@ impl Core {
                         params![id.to_string(), m],
                     )?;
                 }
+                if let Some(v) = patch.vision {
+                    tx.execute(
+                        "UPDATE providers SET vision = ?2 WHERE id = ?1",
+                        params![id.to_string(), v],
+                    )?;
+                }
                 if let Some(k) = key {
                     tx.execute(
                         "UPDATE providers SET api_key_enc = ?2 WHERE id = ?1",
@@ -446,6 +460,7 @@ mod tests {
             .into(),
             api_key: Some("sk-secret".into()),
             default_model: Some("m1".into()),
+            vision: false,
             shared,
         }
     }

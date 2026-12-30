@@ -101,6 +101,7 @@ nginx use `proxy_buffering off;` and a long `proxy_read_timeout` on those paths.
    llama.cpp, Ollama, LM Studio, vLLM, OpenAI…), or from the command line:
    `t-org-server provider add --name Local --base-url http://host:8080 --model <model>`.
    From the Docker container, a server on the Docker host is `http://host.docker.internal:<port>`.
+   For a vision model add `--vision` (or tick "The model can see images") so attached images are sent to it.
 3. **Memory**: the built-in embedding model (Qwen3-Embedding-0.6B) downloads in the
    background on first start (~650 MB into `<data dir>/models`); Admin → Memory shows
    progress. Alternatives there: an embedding server, or off (keywords only).
@@ -121,6 +122,7 @@ Command-line flags, environment variables, or a TOML file (`--config`, default
 | Data directory | `--data-dir` / `T_ORG_DATA_DIR` | `data_dir` | `~/.local/share/t-org` (Linux) |
 | Models directory | `--models-dir` / `T_ORG_MODELS_DIR` | `models_dir` | `<data dir>/models` |
 | Commands (stdio MCP servers, shell tools) | `--allow-commands` / `T_ORG_ALLOW_COMMANDS` | `allow_commands` | off |
+| Admins choose a working folder on this machine | `--allow-folders` / `T_ORG_ALLOW_FOLDERS` | `allow_folders` | off |
 | Google/Microsoft sync (work in progress) | `--experimental-oauth-sync` / `T_ORG_EXPERIMENTAL_OAUTH_SYNC` | `experimental_oauth_sync` | off |
 | Session lifetime (days, sliding) | | `session_ttl_days` | 90 |
 | Invite validity (hours) | | `invite_ttl_hours` | 168 |
@@ -145,7 +147,8 @@ Back up the data directory. What matters:
 - `t-org.db` (+ `-wal`, `-shm` while running): all data.
 - `master.key`: encrypts stored passwords, API keys and tokens. **Without it those
   are unreadable**; keep a copy somewhere other than the database backup.
-- `models/` can be skipped (downloaded again).
+- `models/` can be skipped (downloaded again: the embedding model and the OCR models).
+- `workspaces/` and `workspace-history/`: managed working folders and earlier versions of their files.
 
 Consistent copy while running (systemd install, needs `sqlite3`):
 

@@ -46,3 +46,15 @@ describe("key/value lines", () => {
     expect(formatLines({ A: "1" }, ":")).toBe("A: 1");
   });
 });
+
+import { fileMarker, splitAttachments } from "./attachments";
+describe("chat attachments", () => {
+  it("round-trips file markers in message text", () => {
+    const f = { id: "01a2c47b-7fa7-740a-a72e-cdbadc973877", filename: 'report "final".pdf', content_type: "application/pdf", size: 2048, created_at: "" };
+    const text = `Please email this to Ana.\n\n${fileMarker(f)}`;
+    const r = splitAttachments(text);
+    expect(r.text).toBe("Please email this to Ana.");
+    expect(r.files).toEqual([{ id: f.id, name: "report final.pdf", size: 2048 }]);
+    expect(splitAttachments("no files here")).toEqual({ text: "no files here", files: [] });
+  });
+});

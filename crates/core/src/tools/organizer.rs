@@ -278,6 +278,49 @@ impl Tool for Tool_ {
         }
     }
 
+    fn describe<'a>(
+        &'a self,
+        cx: &'a ToolCx<'a>,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Option<String>> {
+        async move {
+            let (core, u) = (cx.core, cx.user);
+            match self {
+                Tool_::DeleteNote => {
+                    let n = core.get_note(u, id_arg(args, "note_id").ok()?).await.ok()?;
+                    let title = if n.title.is_empty() {
+                        "Untitled".to_owned()
+                    } else {
+                        n.title
+                    };
+                    Some(format!("Delete the note \"{title}\""))
+                }
+                Tool_::DeleteTask => {
+                    let t = core.get_item(u, id_arg(args, "task_id").ok()?).await.ok()?;
+                    Some(format!("Delete the task \"{}\"", t.data.summary))
+                }
+                Tool_::DeleteEvent => {
+                    let ev = core
+                        .get_item(u, id_arg(args, "event_id").ok()?)
+                        .await
+                        .ok()?;
+                    let occ = occurrence_arg(args).ok()?;
+                    Some(match (occ, ev.data.rrule.is_some()) {
+                        (Some(o), _) => {
+                            format!("Delete the {o} occurrence of \"{}\"", ev.data.summary)
+                        }
+                        (None, true) => {
+                            format!("Delete \"{}\" and all its repeats", ev.data.summary)
+                        }
+                        (None, false) => format!("Delete the event \"{}\"", ev.data.summary),
+                    })
+                }
+                _ => None,
+            }
+        }
+        .boxed()
+    }
+
     fn call<'a>(&'a self, cx: &'a ToolCx<'a>, args: Value) -> BoxFuture<'a, Result<Value, String>> {
         async move {
             let core = cx.core;

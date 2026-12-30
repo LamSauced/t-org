@@ -53,6 +53,8 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     /// Tool messages only: the call this is a result for.
     pub tool_call_id: Option<String>,
+    /// User messages only: images for vision models, as `data:` URLs.
+    pub images: Vec<String>,
 }
 
 impl Message {
@@ -62,6 +64,7 @@ impl Message {
             content: content.into(),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            images: Vec::new(),
         }
     }
     pub fn system(content: impl Into<String>) -> Self {

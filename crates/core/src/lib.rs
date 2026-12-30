@@ -6,12 +6,16 @@ pub mod calendar;
 pub mod chat;
 pub mod crypto;
 pub mod db;
+mod download;
+pub mod email;
 mod error;
+pub mod files;
 pub mod invites;
 pub mod mcp;
 pub mod memory;
 pub mod netpolicy;
 pub mod notes;
+mod ocr;
 pub mod profiles;
 pub mod push;
 pub mod reminders;
@@ -20,8 +24,11 @@ pub mod sessions;
 pub mod settings;
 pub mod sync;
 mod sync_remote;
+pub mod textract;
 pub mod tools;
 pub mod users;
+pub mod vision;
+pub mod workspace;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -44,6 +51,9 @@ pub struct CoreConfig {
     pub allow_commands: bool,
     /// Where downloaded models live. Default: `models/` next to the database.
     pub models_dir: Option<std::path::PathBuf>,
+    /// Operator switch (`--allow-folders`): lets admins point their working
+    /// folder at any directory on this machine (others get a managed folder).
+    pub allow_folders: bool,
     /// Google and Microsoft calendar sign-in (work in progress; not yet
     /// verified against the real services). Off: connecting is refused.
     pub oauth_sync: bool,
@@ -57,6 +67,7 @@ impl Default for CoreConfig {
             allow_commands: false,
             models_dir: None,
             oauth_sync: false,
+            allow_folders: false,
         }
     }
 }
@@ -79,7 +90,10 @@ struct CoreInner {
     mcp: mcp::McpManager,
     /// Memory indexer state.
     memory: memory::State,
+    /// OCR engine (loaded on first use).
+    ocr: ocr::OcrState,
     models_dir: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
     /// OAuth sign-ins in progress, by `state`.
     oauth_pending: std::sync::Mutex<std::collections::HashMap<String, sync::PendingAuth>>,
     /// Tests: use this model client instead of building one from the profile.
@@ -100,6 +114,11 @@ impl Core {
                 .unwrap_or(Path::new("."))
                 .join("models")
         });
+        let data_dir = db_path
+            .as_ref()
+            .parent()
+            .unwrap_or(Path::new("."))
+            .to_path_buf();
         let db = Db::open(db_path).await?;
         Ok(Self {
             inner: Arc::new(CoreInner {
@@ -112,7 +131,9 @@ impl Core {
                 oauth_pending: Default::default(),
                 mcp: Default::default(),
                 memory: Default::default(),
+                ocr: Default::default(),
                 models_dir,
+                data_dir,
                 #[cfg(test)]
                 test_provider: Default::default(),
             }),
@@ -129,6 +150,11 @@ impl Core {
 
     pub fn config(&self) -> &CoreConfig {
         &self.inner.config
+    }
+
+    /// The directory holding the database (and other server data).
+    pub fn data_dir(&self) -> &Path {
+        &self.inner.data_dir
     }
 
     /// Where downloaded models are stored.

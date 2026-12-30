@@ -3,6 +3,8 @@
   import { router } from "../lib/state.svelte";
   import Assistant from "./settings/Assistant.svelte";
   import Devices from "./settings/Devices.svelte";
+  import Email from "./settings/Email.svelte";
+  import Files from "./settings/Files.svelte";
   import Models from "./settings/Models.svelte";
   import Profile from "./settings/Profile.svelte";
   import Sync from "./settings/Sync.svelte";
@@ -21,6 +23,8 @@
       ["assistant", "Assistant"],
       ["models", "Models"],
       ["tools", "Tools"],
+      ["email", "Email"],
+      ["files", "Files"],
       ["sync", "Sync"],
       ["devices", "Devices"],
     ]}
@@ -28,6 +32,8 @@
   {#if tab === "assistant"}<Assistant />
   {:else if tab === "models"}<Models />
   {:else if tab === "tools"}<Tools />
+  {:else if tab === "email"}<Email />
+  {:else if tab === "files"}<Files />
   {:else if tab === "sync"}<Sync />
   {:else if tab === "devices"}<Devices />
   {:else}<Profile />{/if}

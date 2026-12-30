@@ -15,6 +15,10 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0007_tools.sql"),
     include_str!("migrations/0008_memory.sql"),
     include_str!("migrations/0009_push.sql"),
+    include_str!("migrations/0010_email.sql"),
+    include_str!("migrations/0011_files.sql"),
+    include_str!("migrations/0012_workspace.sql"),
+    include_str!("migrations/0013_vision_versions.sql"),
 ];
 
 pub(super) fn run(conn: &mut Connection) -> Result<()> {

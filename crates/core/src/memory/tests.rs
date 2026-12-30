@@ -567,3 +567,99 @@ async fn downloads_are_verified_before_use() {
     core.download_file(&right, &dest, 0).await.unwrap();
     assert_eq!(std::fs::read_to_string(&dest).unwrap(), body);
 }
+
+#[tokio::test]
+async fn working_folder_files_are_indexed() {
+    use crate::workspace::WorkspaceInput;
+    let core = testutil::core().await;
+    let alice = login(&core, "alice", Role::User).await;
+    let bob = login(&core, "bob", Role::User).await;
+    let on = |enabled| WorkspaceInput {
+        enabled,
+        path: None,
+    };
+    let root = std::path::PathBuf::from(core.set_workspace(&alice, on(true)).await.unwrap().path);
+    std::fs::create_dir_all(root.join("plans")).unwrap();
+    std::fs::write(
+        root.join("plans/trip.md"),
+        "# Kyoto\nBook the ryokan near Gion by Friday.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("report.pdf"),
+        crate::textract::tests::minimal_pdf("Quarterly marmalade output rose"),
+    )
+    .unwrap();
+    std::fs::write(root.join(".hidden.md"), "ryokan secret").unwrap();
+    std::fs::write(root.join("photo.png"), [0x89, 0x50, 0x4e, 0x47]).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(core.data_dir().join("t-org.db"), root.join("db-link.md")).unwrap();
+
+    assert_eq!(
+        core.memory_reconcile_files().await.unwrap(),
+        2,
+        "trip.md and report.pdf only"
+    );
+    let hits = core.memory_search(&alice, "ryokan", 5, None).await.unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(
+        (hits[0].kind.as_str(), hits[0].title.as_str()),
+        ("file", "File \"plans/trip.md\"")
+    );
+    assert!(hits[0].text.contains("Gion"));
+    let hits = core
+        .memory_search(&alice, "marmalade", 5, None)
+        .await
+        .unwrap();
+    assert_eq!(hits[0].title, "File \"report.pdf\"");
+    assert!(
+        core.memory_search(&bob, "ryokan", 5, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "per user"
+    );
+    assert_eq!(
+        core.memory_reconcile_files().await.unwrap(),
+        0,
+        "unchanged files aren't read again"
+    );
+
+    // Edits are picked up, deletions dropped.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let edit = crate::workspace::Edit::Replace("# Kyoto\nBooked the machiya instead.".into());
+    core.workspace_edit(&alice, "plans/trip.md", &edit)
+        .await
+        .unwrap();
+    std::fs::remove_file(root.join("report.pdf")).unwrap();
+    assert_eq!(core.memory_reconcile_files().await.unwrap(), 2);
+    assert!(
+        core.memory_search(&alice, "ryokan", 5, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        core.memory_search(&alice, "machiya", 5, None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        core.memory_search(&alice, "marmalade", 5, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Turning the folder off removes its files from memory.
+    core.set_workspace(&alice, on(false)).await.unwrap();
+    core.memory_reconcile_files().await.unwrap();
+    assert!(
+        core.memory_search(&alice, "machiya", 5, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
