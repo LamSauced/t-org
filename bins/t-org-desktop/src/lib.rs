@@ -14,17 +14,21 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::ipc::CapabilityBuilder;
+#[cfg(desktop)]
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+#[cfg(desktop)]
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
 use tauri::{
     AppHandle, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
+#[cfg(desktop)]
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_opener::OpenerExt;
 
 mod config;
+#[cfg_attr(mobile, path = "host_mobile.rs")]
 mod host;
 
 use config::DesktopConfig;
@@ -70,13 +74,25 @@ struct LauncherState {
     needs_admin: bool,
     autostart: bool,
     data_dir: String,
+    /// Phones only connect to servers.
+    mobile: bool,
+}
+
+#[cfg(desktop)]
+fn autostart_enabled(app: &AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[cfg(mobile)]
+fn autostart_enabled(_app: &AppHandle) -> bool {
+    false
 }
 
 #[tauri::command]
 async fn get_state(app: AppHandle, state: State<'_, AppState>) -> CmdResult<LauncherState> {
     let host = state.host.lock().await;
     let needs_admin = match host.as_ref() {
-        Some(h) => h.core.user_count().await.map_err(err)? == 0,
+        Some(h) => h.needs_admin().await?,
         None => false,
     };
     Ok(LauncherState {
@@ -85,12 +101,13 @@ async fn get_state(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Laun
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone(),
-        host_url: host.as_ref().map(|h| h.url.clone()),
+        host_url: host.as_ref().map(|h| h.url().to_owned()),
         needs_admin,
-        autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        autostart: autostart_enabled(&app),
         data_dir: host::data_dir(&app)
             .map(|d| d.display().to_string())
             .unwrap_or_default(),
+        mobile: cfg!(mobile),
     })
 }
 
@@ -106,7 +123,7 @@ async fn start_host(
         let mut host = state.host.lock().await;
         let same = host
             .as_ref()
-            .is_some_and(|h| h.lan == lan && h.allow_commands == allow_commands);
+            .is_some_and(|h| h.same_options(lan, allow_commands));
         if !same {
             if let Some(old) = host.take() {
                 old.stop().await;
@@ -139,22 +156,7 @@ async fn create_admin(
     let h = host
         .as_ref()
         .ok_or("the server on this computer isn't running")?;
-    if h.core.user_count().await.map_err(err)? > 0 {
-        return Err("an account already exists; sign in instead".into());
-    }
-    h.core
-        .create_user(
-            &torg_core::AdminCtx::local_operator(),
-            torg_core::users::NewUser {
-                username,
-                display_name: None,
-                password,
-                role: torg_core::Role::Admin,
-            },
-        )
-        .await
-        .map_err(err)?;
-    Ok(())
+    h.create_admin(username, password).await
 }
 
 /// Check that `url` is a t-org server and remember it.
@@ -214,7 +216,7 @@ async fn open_app(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
         match c.mode.as_deref() {
             Some("host") => host
                 .as_ref()
-                .map(|h| h.url.clone())
+                .map(|h| h.url().to_owned())
                 .ok_or("the server on this computer isn't running")?,
             Some("remote") => c.server_url.clone().ok_or("no server chosen")?,
             _ => return Err("choose this computer or a server first".into()),
@@ -232,7 +234,8 @@ fn show_server(app: &AppHandle, state: &AppState, target: &str) -> CmdResult<()>
             .remote(format!("{origin}/*"))
             .window(MAIN)
             .permission("notification:allow-notify")
-            .permission("notification:allow-is-permission-granted"),
+            .permission("notification:allow-is-permission-granted")
+            .permission("notification:allow-request-permission"),
     )
     .map_err(err)?;
     *state
@@ -246,9 +249,17 @@ fn show_server(app: &AppHandle, state: &AppState, target: &str) -> CmdResult<()>
 
 #[tauri::command]
 fn set_autostart(app: AppHandle, enabled: bool) -> CmdResult<bool> {
-    let a = app.autolaunch();
-    if enabled { a.enable() } else { a.disable() }.map_err(err)?;
-    a.is_enabled().map_err(err)
+    #[cfg(desktop)]
+    {
+        let a = app.autolaunch();
+        if enabled { a.enable() } else { a.disable() }.map_err(err)?;
+        a.is_enabled().map_err(err)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, enabled);
+        Err("not available on phones".into())
+    }
 }
 
 /// Open a link in the system browser. `T_ORG_DESKTOP_NO_EXTERNAL=1` (tests)
@@ -262,6 +273,9 @@ fn open_external(app: &AppHandle, url: &str) {
 }
 
 fn show_main(app: &AppHandle) {
+    #[cfg(mobile)]
+    let _ = app;
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -306,6 +320,7 @@ fn build_window(app: &AppHandle, hidden: bool) -> tauri::Result<WebviewWindow> {
         .build()
 }
 
+#[cfg(desktop)]
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open t-org", true, None::<&str>)?;
     let browser = MenuItem::with_id(app, "browser", "Open in browser", true, None::<&str>)?;
@@ -394,18 +409,21 @@ pub fn run() {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    let hidden = std::env::args().any(|a| a == "--minimized");
+    let hidden = cfg!(desktop) && std::env::args().any(|a| a == "--minimized");
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app)
         }))
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
-        ))
+        ));
+    let app = builder
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_state,
             start_host,
@@ -422,13 +440,22 @@ pub fn run() {
                 server_origin: Mutex::new(None),
             });
             build_window(&handle, hidden)?;
+            #[cfg(desktop)]
             build_tray(&handle)?;
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building t-org");
 
-    app.run(|app, event| match event {
+    app.run(|_app, _event| {
+        #[cfg(desktop)]
+        on_run_event(_app, _event);
+    });
+}
+
+#[cfg(desktop)]
+fn on_run_event(app: &AppHandle, event: RunEvent) {
+    match event {
         // Closing the window keeps t-org in the tray (the server and reminders keep running).
         RunEvent::WindowEvent {
             label,
@@ -447,7 +474,7 @@ pub fn run() {
             api.prevent_exit();
         }
         _ => {}
-    });
+    }
 }
 
 #[cfg(test)]

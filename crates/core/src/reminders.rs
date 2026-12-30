@@ -42,6 +42,12 @@ pub enum ServerEvent {
         /// When the instance starts / is due.
         at: Timestamp,
     },
+    /// A tool call in a reply waits for the user's approval.
+    ApprovalRequired {
+        conversation_id: Uuid,
+        call_id: String,
+        title: String,
+    },
     /// Data changed on the server; clients should refresh `what`
     /// ("calendar", "tasks" or "notes").
     Changed { what: &'static str },

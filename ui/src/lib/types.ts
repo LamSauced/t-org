@@ -229,6 +229,15 @@ export interface ChatSettings {
   recall: boolean;
 }
 
+export interface PushSubscriptionInfo {
+  id: string;
+  label: string;
+  service: string;
+  this_device: boolean;
+  created_at: string;
+  last_ok_at: string | null;
+}
+
 export interface ModelDownload {
   state: "missing" | "downloading" | "ready" | "error";
   bytes: number;

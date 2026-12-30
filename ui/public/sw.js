@@ -1,6 +1,6 @@
-// t-org service worker: offline app shell only. API responses are never
-// cached (they're personal data and must always be fresh).
-const CACHE = "t-org-shell-v1";
+// t-org service worker: offline app shell and push notifications. API
+// responses are never cached (they're personal data and must always be fresh).
+const CACHE = "t-org-shell-v2";
 const SHELL = ["/", "/manifest.webmanifest", "/icon.svg", "/icon-192.png"];
 
 self.addEventListener("install", (e) => {
@@ -39,4 +39,40 @@ self.addEventListener("fetch", (e) => {
         .catch(() => caches.match("/")),
     );
   }
+});
+
+// Push: {title, body, tag, url} from the server. When t-org is open and in
+// front, the page shows its own toast, so skip the system notification.
+self.addEventListener("push", (e) => {
+  let msg = { title: "t-org", body: "", tag: "t-org", url: "/" };
+  try {
+    msg = { ...msg, ...e.data.json() };
+  } catch {
+    if (e.data) msg.body = e.data.text();
+  }
+  e.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
+      if (wins.some((w) => w.focused && w.visibilityState === "visible")) return;
+      return self.registration.showNotification(msg.title, {
+        body: msg.body,
+        tag: msg.tag,
+        icon: "/icon-192.png",
+        badge: "/icon-192.png",
+        data: { url: msg.url },
+      });
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const target = new URL(e.notification.data?.url || "/", self.location.origin);
+  if (target.origin !== self.location.origin) return;
+  e.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
+      const win = wins.find((w) => new URL(w.url).origin === target.origin);
+      if (win) return win.focus().then((w) => w && w.navigate(target.href));
+      return self.clients.openWindow(target.href);
+    }),
+  );
 });

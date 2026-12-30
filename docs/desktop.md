@@ -9,7 +9,7 @@ one elsewhere.
 On first start a launcher asks where t-org should run:
 
 - **On this computer**: a full t-org server runs inside the app (data in the
-  app's data folder, `server/` inside it, e.g. `~/.local/share/org.torg.desktop/server`
+  app's data folder, `server/` inside it, e.g. `~/.local/share/org.torg.app/server`
   on Linux). It listens on `127.0.0.1:7700` (next free port up to 7709), or on
   all interfaces with "Let other devices on my network connect", so phones and
   other computers can use it too. The first start creates the admin account and

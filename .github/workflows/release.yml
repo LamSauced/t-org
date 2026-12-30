@@ -55,6 +55,71 @@ jobs:
           releaseDraft: true
           prerelease: false
 
+  android:
+    # Phone app: connects to a t-org server (no hosting on phones).
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Android NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}" "build-tools;35.0.0" "platforms;android-35"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Generate the Android project
+        working-directory: bins/t-org-desktop
+        run: |
+          npx --yes @tauri-apps/cli@2 android init --ci
+          # Home servers are often plain http:// on the LAN: allow it in release builds too.
+          sed -i 's/manifestPlaceholders\["usesCleartextTraffic"\] = "false"/manifestPlaceholders["usesCleartextTraffic"] = "true"/' gen/android/app/build.gradle.kts
+          grep -n usesCleartextTraffic gen/android/app/build.gradle.kts
+      - name: Build the APK
+        working-directory: bins/t-org-desktop
+        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 armv7 x86_64
+      - name: Sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          APK=$(find bins/t-org-desktop/gen/android -name '*release-unsigned.apk' | head -1)
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.jks
+          else
+            # No signing key configured: a throwaway key (installs fine; updates need an uninstall first).
+            echo "::warning::ANDROID_KEYSTORE_B64 not set; signing with a temporary key"
+            KEYSTORE_PASSWORD=temporary; KEY_ALIAS=t-org
+            keytool -genkeypair -keystore release.jks -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=t-org"
+          fi
+          "$BT/zipalign" -f 4 "$APK" aligned.apk
+          "$BT/apksigner" sign --ks release.jks --ks-pass "pass:$KEYSTORE_PASSWORD" --ks-key-alias "$KEY_ALIAS" --out t-org-android.apk aligned.apk
+          "$BT/apksigner" verify t-org-android.apk
+          rm -f release.jks aligned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t-org-android.apk
+          path: t-org-android.apk
+      - name: Attach to the release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: t-org-android.apk
+
   server:
     strategy:
       fail-fast: false

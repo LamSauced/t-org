@@ -178,6 +178,11 @@ export const api = {
   testCustomTool: (id: string, args: unknown) =>
     json<{ ok: boolean; output: string }>("POST", `/api/custom-tools/${id}/test`, { arguments: args }),
 
+  pushKey: () => json<{ public_key: string }>("GET", "/api/push/key"),
+  pushSubscriptions: () => json<T.PushSubscriptionInfo[]>("GET", "/api/push/subscriptions"),
+  addPushSubscription: (sub: PushSubscriptionJSON) => json<T.PushSubscriptionInfo>("POST", "/api/push/subscriptions", sub),
+  deletePushSubscription: (id: string) => json<void>("DELETE", `/api/push/subscriptions/${id}`),
+  testPush: () => json<{ sent: number; failed: number; removed: number }>("POST", "/api/push/test"),
   memorySearch: (q: string, limit = 10) => json<T.MemoryHit[]>("GET", `/api/memory/search?q=${encodeURIComponent(q)}&limit=${limit}`),
 
   // admin

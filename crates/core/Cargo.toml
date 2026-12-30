@@ -33,6 +33,9 @@ torg-sync = { version = "0.1.0", path = "../sync" }
 tracing = "0.1.45"
 uuid = { version = "1.26.1", features = ["v7", "serde"] }
 zeroize = "1.9.2"
+p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
+hkdf = "0.13"
+aes-gcm = "0.11.1"
 
 [dev-dependencies]
 axum = "0.8.9"

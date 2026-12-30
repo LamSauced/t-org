@@ -13,10 +13,10 @@ use torg_core::{Core, CoreConfig, SecretBox};
 const PORTS: std::ops::RangeInclusive<u16> = 7700..=7709;
 
 pub struct Host {
-    pub core: Core,
-    pub url: String,
-    pub lan: bool,
-    pub allow_commands: bool,
+    core: Core,
+    url: String,
+    lan: bool,
+    allow_commands: bool,
     shutdown: oneshot::Sender<()>,
     task: tauri::async_runtime::JoinHandle<()>,
 }
@@ -104,6 +104,38 @@ impl Host {
             shutdown: tx,
             task,
         })
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn same_options(&self, lan: bool, allow_commands: bool) -> bool {
+        self.lan == lan && self.allow_commands == allow_commands
+    }
+
+    /// No accounts yet: the launcher asks for the first (admin) one.
+    pub async fn needs_admin(&self) -> Result<bool, String> {
+        Ok(self.core.user_count().await.map_err(|e| e.to_string())? == 0)
+    }
+
+    pub async fn create_admin(&self, username: String, password: String) -> Result<(), String> {
+        if !self.needs_admin().await? {
+            return Err("an account already exists; sign in instead".into());
+        }
+        self.core
+            .create_user(
+                &torg_core::AdminCtx::local_operator(),
+                torg_core::users::NewUser {
+                    username,
+                    display_name: None,
+                    password,
+                    role: torg_core::Role::Admin,
+                },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     pub async fn stop(self) {

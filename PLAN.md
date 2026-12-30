@@ -241,8 +241,12 @@ Responsive from the start (mobile layout = same app). Connection layer abstracts
 - Tests: `tests/e2e.py` drives the real app via WebKitWebDriver (11 checks, debug and release builds). 140 Rust tests. Desktop release binary 35.5 MB.
 - Not done: code signing/notarization, auto-update, Windows/macOS runtime testing (CI builds them; nobody has run them yet).
 
-**M8 – Mobile**
-- Android APK (Tauri mobile, client mode), web push for PWA on iOS (16.4+ supports it for home-screen apps).
+**M8 – Mobile** ✅ (2026-12-29; web push verified end to end, Android APK built by CI only)
+- Web Push (`core/src/push.rs`, migration 0009): RFC 8291 encryption + RFC 8292 VAPID on RustCrypto (p256, hkdf, aes-gcm; no OpenSSL), VAPID key created on first use and stored encrypted, subscriptions per session (signing out removes them), https/public endpoints only, 404/410 removes, 10 consecutive failures drop. Reminders and approval requests (new `ServerEvent::ApprovalRequired`) are pushed. API: `/api/push/key`, `/api/push/subscriptions` (+ delete), `/api/push/test`.
+- Web UI: Settings → Profile → Push notifications (turn on/off per device, device list, test), with clear reasons when unavailable (no HTTPS, iOS not from Home Screen, desktop app). Service worker shows pushes unless t-org is open in front; tapping opens the right page.
+- Android: the Tauri crate builds for phones as connect-only (no embedded server, tray, autostart or single instance; host behind a stub), native notifications with the Android 13+ permission prompt, identifier `org.torg.app`. `release.yml` job `android`: init, allow cleartext http for LAN servers, release APK for arm64/armv7/x86_64, signed with repository secrets or a temporary key.
+- Tests: 145 Rust (RFC 8291 test vector, deliveries decrypted + VAPID verified by an independent Python implementation, expiry/sign-out cleanup), `e2e/push.mjs` (Chromium subscribes at Google's push service; test push and a real reminder arrive through it and are shown; worker handler via DevTools). Desktop suite still passes. Docs: docs/mobile.md.
+- Not verified: the Android build itself (no Android SDK here), iOS Safari push (needs HTTPS + a device), notifications with the Android app fully closed (would need FCM).
 
 **Later:** Anthropic native provider, shared calendars between users, TOTP, WASM sandboxed custom tools, push webhooks for sync, voice input.
 

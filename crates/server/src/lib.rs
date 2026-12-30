@@ -69,6 +69,7 @@ pub async fn serve(
     let reminders = tokio::spawn(core.clone().run_reminder_scheduler());
     let sync = tokio::spawn(core.clone().run_sync_scheduler());
     let memory = tokio::spawn(core.clone().run_memory_indexer());
+    let push = tokio::spawn(core.clone().run_push_sender());
     let app = router(AppState::new(core)).into_make_service_with_connect_info::<SocketAddr>();
     let res = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
@@ -77,6 +78,7 @@ pub async fn serve(
     reminders.abort();
     sync.abort();
     memory.abort();
+    push.abort();
     res
 }
 

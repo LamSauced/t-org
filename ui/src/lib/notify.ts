@@ -17,10 +17,27 @@ export function canNotify(): boolean {
   return "Notification" in window && Notification.permission === "granted";
 }
 
+let appPermission: Promise<boolean> | null = null;
+
+/** In the app: ask once for notification permission (Android 13+ requires it). */
+function appCanNotify(b: TauriBridge): Promise<boolean> {
+  appPermission ??= (async () => {
+    try {
+      if (await b.invoke("plugin:notification|is_permission_granted")) return true;
+      return (await b.invoke("plugin:notification|request_permission")) === "granted";
+    } catch {
+      return false;
+    }
+  })();
+  return appPermission;
+}
+
 export function notify(title: string, body: string, tag?: string): void {
   const b = bridge();
   if (b) {
-    b.invoke("plugin:notification|notify", { options: { title, body } }).catch(() => {});
+    appCanNotify(b).then((ok) => {
+      if (ok) b.invoke("plugin:notification|notify", { options: { title, body } }).catch(() => {});
+    });
     return;
   }
   if ("Notification" in window && Notification.permission === "granted") {

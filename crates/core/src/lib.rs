@@ -13,6 +13,7 @@ pub mod memory;
 pub mod netpolicy;
 pub mod notes;
 pub mod profiles;
+pub mod push;
 pub mod reminders;
 pub mod server_settings;
 pub mod sessions;

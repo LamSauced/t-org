@@ -43,6 +43,10 @@ async function afterHostStarted(s) {
 }
 
 function render(s) {
+  // Phones connect to a server; hosting is for computers.
+  show("host-form", !s.mobile);
+  if (s.mobile) document.querySelector("#choose h2").textContent = "Connect to your t-org server";
+  show("autostart-row", !s.mobile);
   $("lan").checked = s.config.lan;
   $("commands").checked = s.config.allow_commands;
   $("url").value = s.config.server_url || "";

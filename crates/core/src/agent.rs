@@ -693,6 +693,15 @@ impl Run<'_> {
                 None => return Decision::Cancelled,
             }
         }
+        // Also to the user's other devices (push), in case they're not watching this chat.
+        self.core.publish(
+            self.ctx.user_id(),
+            crate::reminders::ServerEvent::ApprovalRequired {
+                conversation_id: self.conversation_id,
+                call_id: request.call_id.clone(),
+                title: request.title.clone(),
+            },
+        );
         self.emit(AgentEvent::ApprovalRequired { request }).await;
         let decision = tokio::select! {
             r = answer => match r {

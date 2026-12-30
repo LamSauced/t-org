@@ -1,12 +1,12 @@
 # TODO
 
-Open work as of 2026-12-29 (after M7; next: M8). Milestone detail lives in PLAN.md.
+Open work as of 2026-12-29 (after M8: all planned milestones done). Milestone detail lives in PLAN.md.
 
 ## Milestones
 - [x] **M6 – Memory** (2026-12-29): see PLAN.md / docs/memory.md.
 - [x] **M6.1 – Built-in embeddings by default** (2026-12-29): Qwen3-Embedding-0.6B in-process; server/off as options.
 - [x] **M7 – Desktop** (2026-12-29): see PLAN.md / docs/desktop.md. Verified on Linux only.
-- [ ] **M8 – Mobile**: Android APK; web push so reminders reach phones (incl. iOS home-screen app) while closed.
+- [x] **M8 – Mobile** (2026-12-29): web push + Android app; see PLAN.md / docs/mobile.md.
 - [ ] **HTTPS** (deferred): needed for phone PWA install/offline/notifications, Google/Microsoft sign-in,
       and to keep tokens off the LAN in clear text. Short term: reverse proxy (e.g. Caddy) in front.
 
@@ -20,6 +20,13 @@ Open work as of 2026-12-29 (after M7; next: M8). Milestone detail lives in PLAN.
 - [ ] Code signing (Windows Authenticode, macOS Developer ID + notarization) so installers don't warn.
 - [ ] Auto-update (tauri-plugin-updater + signed update manifests).
 - [ ] First push of the workflows to GitHub (never run yet): check `ci.yml` and `release.yml` pass.
+
+## Mobile
+- [ ] Run the Android CI job and install the APK on a phone (no Android SDK on the dev machine).
+- [ ] Add a signing key as repository secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`).
+- [ ] Verify push on iPhone (iOS 16.4+, Home Screen app) once the server is behind HTTPS.
+- [ ] Notifications with the Android app fully closed: Firebase Cloud Messaging (needs a Firebase project).
+- [ ] iOS app (Tauri iOS) if wanted; the Home Screen web app covers it for now.
 
 ## Needs outside setup
 - [ ] Verify Google sync against real Google (register an OAuth client; needs an HTTPS public URL).

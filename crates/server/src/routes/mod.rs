@@ -12,6 +12,7 @@ mod me;
 mod memory;
 mod organizer;
 mod providers;
+mod push;
 mod sync;
 mod tools;
 
@@ -59,6 +60,10 @@ pub fn api() -> Router<AppState> {
             post(tools::decide),
         )
         .route("/memory/search", get(memory::search))
+        .route("/push/key", get(push::key))
+        .route("/push/subscriptions", get(push::list).post(push::subscribe))
+        .route("/push/subscriptions/{id}", delete(push::unsubscribe))
+        .route("/push/test", post(push::test))
         .route(
             "/admin/embedding",
             get(memory::get_embedding).put(memory::put_embedding),
