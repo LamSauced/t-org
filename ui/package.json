@@ -8,10 +8,13 @@
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run",
-    "e2e": "node e2e/run.mjs"
+    "build:pages": "vite build --mode pages"
   },
   "dependencies": {
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
     "dompurify": "^3.5.2",
+    "jsqr": "^1.4.0",
     "marked": "^18.4.5"
   },
   "devDependencies": {

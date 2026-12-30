@@ -9,6 +9,9 @@ fn main() {
             "connect",
             "open_app",
             "set_autostart",
+            "pair_server",
+            "connect_paired",
+            "switch_server",
         ]),
     ))
     .expect("tauri build failed");

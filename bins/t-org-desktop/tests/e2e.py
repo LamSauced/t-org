@@ -5,6 +5,9 @@ tauri-driver does. Uses isolated config/data dirs under target/desktop-test.
     cargo build -p t-org-desktop
     python3 bins/t-org-desktop/tests/e2e.py [remote-server-url]
 
+With PAIR_SERVER=http://127.0.0.1:7730 (ui/e2e/server.sh, with the dev relay)
+it also pairs the app with that server through remote access.
+
 Screenshots: target/desktop-test/shots/.
 """
 import base64, json, os, shutil, subprocess, sys, time, urllib.request
@@ -15,6 +18,19 @@ TEST = os.path.join(ROOT, "target/desktop-test")
 SHOTS = os.path.join(TEST, "shots")
 PORT = 4445
 REMOTE = sys.argv[1] if len(sys.argv) > 1 else None
+PAIR_SERVER = os.environ.get("PAIR_SERVER")
+
+
+def server_api(method, path, token=None, body=None):
+    """The t-org server being paired with (as the other, signed-in device)."""
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"content-type": "application/json"}
+    if token:
+        headers["authorization"] = f"Bearer {token}"
+    r = urllib.request.Request(PAIR_SERVER + path, data=data, method=method, headers=headers)
+    with urllib.request.urlopen(r, timeout=30) as resp:
+        raw = resp.read()
+        return json.loads(raw) if raw else None
 
 
 def req(method, path, body=None):
@@ -173,9 +189,61 @@ def run():
             check(True, f"connected to {REMOTE}")
             app.wait("return !!document.querySelector('input')", what="remote login")
             app.shot("06-remote")
+        if PAIR_SERVER:
+            pair(app)
     finally:
         app.quit()
+    if PAIR_SERVER:
+        print("third start: resumes the paired server")
+        app = App()
+        try:
+            app.wait("return /^http:\\/\\/127\\.0\\.0\\.1:\\d+/.test(location.href) && !location.href.includes(':77') && !!document.querySelector('nav[aria-label=Main]')",
+                     timeout=60, what="resume into the paired server")
+            check(True, f"reopens straight into the paired server through remote access ({app.url()})")
+        finally:
+            app.quit()
     print("all desktop checks passed")
+
+
+def pair(app):
+    import threading
+    print("pair with a server through remote access")
+    admin = server_api("POST", "/api/auth/login", body={"username": "admin", "password": "adminpass123"})["token"]
+    bob = server_api("POST", "/api/auth/login", body={"username": "bob", "password": "bobpass1234"})["token"]
+    server_api("PUT", "/api/admin/remote", admin, {"enabled": True, "relays": ["ws://127.0.0.1:7745"]})
+    time.sleep(1)
+    link = server_api("POST", "/api/remote/pairings", bob)["link"]
+
+    def approve():
+        for _ in range(100):
+            pending = server_api("GET", "/api/remote/pairings/pending", bob)
+            if pending:
+                server_api("POST", f"/api/remote/pairings/{pending[0]['id']}/decide", bob, {"allow": True})
+                return
+            time.sleep(0.2)
+    threading.Thread(target=approve, daemon=True).start()
+
+    app.s("POST", "/url", {"url": ("http://tauri.localhost" if os.name == "nt" else "tauri://localhost") + "/index.html?switch=1"})
+    app.wait("return !document.querySelector('#choose').hidden", what="launcher (switch)")
+    check(len(app.js("return document.querySelector('#device-name').value")) > 0, "a device name is suggested")
+    app.fill("#pair-link", link)
+    app.fill("#device-name", "Desktop e2e")
+    app.shot("07-pair")
+    app.click("#pair-form button")
+    app.wait("return !location.href.startsWith('tauri') && !location.href.includes(':77') && location.href.startsWith('http://127.0.0.1:')",
+             timeout=60, what="the paired server's UI (local proxy)")
+    check(True, f"paired; the window shows the server through the local proxy ({app.url()})")
+    app.wait("return !!document.querySelector('input')", what="login form over remote access")
+    app.js("""
+      const [u, p] = document.querySelectorAll('input');
+      const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', {bubbles: true})); };
+      set(u, 'bob'); set(p, 'bobpass1234');
+      [...document.querySelectorAll('button')].find(b => /sign in/i.test(b.textContent)).click();""")
+    app.wait("return !!document.querySelector('nav[aria-label=Main]')", what="signed in over remote access")
+    check(True, "signed in to the paired server through the encrypted connection")
+    devices = server_api("GET", "/api/remote/devices", bob)
+    check(any(d["name"] == "Desktop e2e" for d in devices), "the server lists the desktop as a paired device")
+    app.shot("08-paired-app")
 
 
 if __name__ == "__main__":

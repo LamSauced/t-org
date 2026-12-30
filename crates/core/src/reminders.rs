@@ -48,6 +48,11 @@ pub enum ServerEvent {
         call_id: String,
         title: String,
     },
+    /// A device used one of the user's pairing codes and waits to be allowed.
+    PairingRequest {
+        request_id: Uuid,
+        device_name: String,
+    },
     /// Data changed on the server; clients should refresh `what`
     /// ("calendar", "tasks" or "notes").
     Changed { what: &'static str },
@@ -86,11 +91,17 @@ impl Core {
             tick.tick().await;
             let now = Timestamp::now();
             match self.fire_due_reminders(last, now).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(n, "reminders delivered"),
-                Err(e) => tracing::warn!(error = %e, "reminder check failed"),
+                Ok(0) => last = now,
+                Ok(n) => {
+                    tracing::info!(n, "reminders delivered");
+                    last = now;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "reminder check failed");
+                    // Retry this window on the next tick, bounded by CATCH_UP.
+                    last = last.max(now - CATCH_UP);
+                }
             }
-            last = now;
             ticks += 1;
             if ticks % 240 == 1 {
                 let cutoff = now_ms() - LOG_RETENTION_DAYS * 86_400_000;

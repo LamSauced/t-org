@@ -167,20 +167,47 @@ fn relative_display(root: &Path, p: &Path) -> String {
         .join("/")
 }
 
-/// Write via a temporary file and rename (no half-written files).
+/// Write via a unique temporary file and rename (no half-written files or symlink collisions).
 fn write_atomic(target: &Path, data: &[u8]) -> Result<()> {
-    let tmp = target.with_file_name(format!(
-        ".{}.t-org-tmp",
-        target
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    ));
-    std::fs::write(&tmp, data).map_err(|e| Error::invalid(format!("couldn't write: {e}")))?;
+    use std::io::Write;
+    let tmp = target.with_file_name(format!(".t-org-tmp-{}", Uuid::now_v7()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| Error::invalid(format!("couldn't write: {e}")))?;
+    if let Err(e) = file.write_all(data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::invalid(format!("couldn't write: {e}")));
+    }
+    drop(file);
     std::fs::rename(&tmp, target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         Error::invalid(format!("couldn't write: {e}"))
     })
+}
+
+const MANAGED_QUOTA_BYTES: u64 = 500 * 1024 * 1024;
+
+fn dir_size(path: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            total = total.saturating_add(dir_size(&entry.path()));
+        } else if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
 }
 
 /// A unified diff for approvals and replies (trimmed).
@@ -415,15 +442,27 @@ impl Core {
             return Err(Error::invalid("the file is too large"));
         }
         let root = self.workspace_root(ctx).await?;
+        let managed = root == self.managed_root(ctx.user_id());
         let rel = rel.to_owned();
-        tokio::task::spawn_blocking(move || {
+        let out = tokio::task::spawn_blocking(move || {
+            if managed && dir_size(&root).saturating_add(data.len() as u64) > MANAGED_QUOTA_BYTES {
+                return Err(Error::invalid(format!(
+                    "your working folder would exceed {} MB; delete some files first",
+                    MANAGED_QUOTA_BYTES / (1024 * 1024)
+                )));
+            }
             let target = resolve_new(&root, &rel, false)?;
             write_atomic(&target, &data)?;
             Ok(relative_display(&root, &target))
         })
         .await
-        .map_err(|e| Error::Internal(e.into()))?
-        .inspect(|_| self.memory_wake())
+        .map_err(|e| Error::Internal(e.into()))??;
+        self.memory_wake();
+        self.publish(
+            ctx.user_id(),
+            crate::reminders::ServerEvent::Changed { what: "workspace" },
+        );
+        Ok(out)
     }
 
     /// The new content of an edit, without writing: `(path, old, new)`.
@@ -482,6 +521,10 @@ impl Core {
         self.keep_version(ctx.user_id(), &root, &p, "edit").await?;
         write_atomic(&p, new.as_bytes())?;
         self.memory_wake();
+        self.publish(
+            ctx.user_id(),
+            crate::reminders::ServerEvent::Changed { what: "workspace" },
+        );
         Ok(diff(&old, &new, &shown))
     }
 
@@ -496,12 +539,21 @@ impl Core {
         }
         if p.is_dir() {
             std::fs::remove_dir(&p)
-                .map_err(|_| Error::invalid(format!("{rel:?} is a folder that isn't empty")))
+                .map_err(|_| Error::invalid(format!("{rel:?} is a folder that isn't empty")))?;
+            self.publish(
+                ctx.user_id(),
+                crate::reminders::ServerEvent::Changed { what: "workspace" },
+            );
+            Ok(())
         } else {
             self.keep_version(ctx.user_id(), &root, &p, "delete")
                 .await?;
             std::fs::remove_file(&p).map_err(|e| Error::invalid(e.to_string()))?;
             self.memory_wake();
+            self.publish(
+                ctx.user_id(),
+                crate::reminders::ServerEvent::Changed { what: "workspace" },
+            );
             Ok(())
         }
     }
@@ -519,6 +571,10 @@ impl Core {
         let dst = resolve_new(&root, to, false)?;
         std::fs::rename(&src, &dst).map_err(|e| Error::invalid(format!("couldn't move: {e}")))?;
         self.memory_wake();
+        self.publish(
+            ctx.user_id(),
+            crate::reminders::ServerEvent::Changed { what: "workspace" },
+        );
         Ok(relative_display(&root, &dst))
     }
 

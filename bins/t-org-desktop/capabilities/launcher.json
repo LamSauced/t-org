@@ -11,6 +11,8 @@
     "allow-create-admin",
     "allow-connect",
     "allow-open-app",
-    "allow-set-autostart"
+    "allow-set-autostart",
+    "allow-pair-server",
+    "allow-connect-paired"
   ]
 }

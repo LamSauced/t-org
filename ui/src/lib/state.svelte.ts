@@ -3,6 +3,7 @@
 import { notify } from "./notify";
 import { api, auth, ApiError } from "./api";
 import { readSse } from "./sse";
+import { apiFetch } from "./transport";
 import { browserTz } from "./time";
 import type { ChatSettings, ServerEvent, User } from "./types";
 
@@ -14,6 +15,10 @@ export const session = $state({
   /** Google/Microsoft sync is turned on by the operator (work in progress). */
   oauthSync: false,
   ready: false,
+  /** The server's API version (from /api/health), when known. */
+  serverApi: null as number | null,
+  /** Signed in, but the server can't be reached right now (remote devices). */
+  unreachable: false,
 });
 
 /** The zone everything is displayed in. */
@@ -27,6 +32,8 @@ export async function loadSession(): Promise<void> {
   try {
     const [user, settings, health] = await Promise.all([api.me(), api.chatSettings(), api.health().catch(() => null)]);
     session.oauthSync = health?.oauth_sync ?? false;
+    session.serverApi = health ? (health.api ?? 0) : null;
+    session.unreachable = false;
     session.user = user;
     session.settings = settings;
     // First visit from this account: adopt the browser's time zone.
@@ -36,6 +43,8 @@ export async function loadSession(): Promise<void> {
     startEvents();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) auth.set(null);
+    // Can't reach the server: keep the sign-in and offer to retry.
+    else if (e instanceof ApiError && (e.status === 0 || e.code === "unreachable")) session.unreachable = true;
   } finally {
     session.ready = true;
   }
@@ -48,6 +57,15 @@ export async function signedIn(token: string, user: User): Promise<void> {
   await loadSession();
 }
 
+export function clearSession(): void {
+  stopEvents();
+  auth.set(null);
+  session.user = null;
+  session.settings = null;
+  session.unreachable = false;
+  session.ready = true;
+}
+
 export async function signOut(): Promise<void> {
   stopEvents();
   try {
@@ -55,9 +73,7 @@ export async function signOut(): Promise<void> {
   } catch {
     // session may already be gone
   }
-  auth.set(null);
-  session.user = null;
-  session.settings = null;
+  clearSession();
   navigate("/");
 }
 
@@ -116,7 +132,7 @@ export function fail(e: unknown): void {
 // -------------------------------------------------------------- live events
 
 /** Bumped when the server says data changed, so views can reload. */
-export const changes = $state({ calendar: 0, tasks: 0, notes: 0 });
+export const changes = $state({ calendar: 0, tasks: 0, notes: 0, devices: 0, workspace: 0 });
 
 let eventsAbort: AbortController | null = null;
 
@@ -128,7 +144,7 @@ function startEvents(): void {
   (async () => {
     while (!ctrl.signal.aborted) {
       try {
-        const resp = await fetch("/api/stream", { headers: { Authorization: `Bearer ${auth.token}` }, signal: ctrl.signal });
+        const resp = await apiFetch("/api/stream", { headers: { Authorization: `Bearer ${auth.token}` }, signal: ctrl.signal });
         if (resp.status === 401) return;
         if (!resp.ok) throw new Error(String(resp.status));
         backoff = 1000;
@@ -156,6 +172,11 @@ function onServerEvent(ev: ServerEvent): void {
       changes.calendar++;
       changes.tasks++;
       changes.notes++;
+      break;
+    case "pairing_request":
+      changes.devices++;
+      toast(`${ev.device_name} wants to connect. Allow it in Settings → Devices.`, "info", 0);
+      notify("Allow a new device?", `${ev.device_name} wants to connect to your t-org`, `pairing:${ev.request_id}`);
       break;
     case "reminder": {
       const when = new Intl.DateTimeFormat(undefined, { timeZone: tz(), hour: "numeric", minute: "2-digit" }).format(new Date(ev.at));

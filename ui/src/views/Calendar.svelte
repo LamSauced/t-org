@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { apiFetch } from "../lib/transport";
   import Dialog from "../components/Dialog.svelte";
   import EventEditor from "../components/EventEditor.svelte";
   import Icon from "../components/Icon.svelte";
@@ -217,7 +218,7 @@
 
   async function exportIcs(c: Calendar) {
     try {
-      const resp = await fetch(api.exportIcsUrl(c.id), { headers: { Authorization: `Bearer ${auth.token}` } });
+      const resp = await apiFetch(api.exportIcsUrl(c.id), { headers: { Authorization: `Bearer ${auth.token}` } });
       if (!resp.ok) throw new Error(`Export failed (${resp.status})`);
       const url = URL.createObjectURL(await resp.blob());
       const a = document.createElement("a");

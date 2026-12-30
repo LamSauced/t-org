@@ -44,6 +44,8 @@ rten = "0.28"
 similar = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
+k256 = { version = "0.14", features = ["schnorr", "ecdh"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 hkdf = "0.13"
 aes-gcm = "0.11.1"
 

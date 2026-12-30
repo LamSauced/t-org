@@ -11,7 +11,7 @@ const standalone = () =>
   window.matchMedia?.("(display-mode: standalone)").matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
 
 export function pushSupport(): PushSupport {
-  if (inDesktopApp()) return { ok: false, reason: "The desktop app shows notifications itself while it runs (also from the tray)." };
+  if (inDesktopApp()) return { ok: false, reason: "The app shows notifications itself while it runs." };
   if (!window.isSecureContext) {
     return { ok: false, reason: "Push needs a secure connection: open t-org over https:// (or on this computer via localhost)." };
   }
@@ -29,7 +29,7 @@ function keyBytes(b64url: string): Uint8Array<ArrayBuffer> {
 }
 
 async function registration(): Promise<ServiceWorkerRegistration> {
-  return (await navigator.serviceWorker.getRegistration()) ?? navigator.serviceWorker.register("/sw.js");
+  return (await navigator.serviceWorker.getRegistration()) ?? navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`);
 }
 
 /** This device's current subscription, if any. */

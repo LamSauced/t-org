@@ -1,16 +1,17 @@
 // Typed client for the t-org HTTP API.
 
+import { apiFetch } from "./transport";
 import type * as T from "./types";
 
 const TOKEN_KEY = "t-org.token";
 
 export class ApiError extends Error {
-  constructor(
-    public status: number,
-    public code: string,
-    message: string,
-  ) {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
     super(message);
+    this.status = status;
+    this.code = code;
   }
 }
 
@@ -50,7 +51,7 @@ export async function raw(method: Method, path: string, body?: unknown, init: Re
   }
   let resp: Response;
   try {
-    resp = await fetch(path, { ...init, method, headers, body: payload });
+    resp = await apiFetch(path, { ...init, method, headers, body: payload });
   } catch {
     throw new ApiError(0, "network", "Can't reach the server. Check your connection.");
   }
@@ -201,13 +202,7 @@ export const api = {
   files: () => json<T.StoredFile[]>("GET", "/api/files"),
   deleteFile: (id: string) => json<void>("DELETE", `/api/files/${id}`),
   /** Save a file to the device (the download needs the auth header, so via a blob). */
-  downloadFile: async (id: string, name: string) => {
-    const blob = await (await raw("GET", `/api/files/${id}`)).blob();
-    const url = URL.createObjectURL(blob);
-    const a = Object.assign(document.createElement("a"), { href: url, download: name });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  },
+  downloadFile: (id: string, name: string) => download(`/api/files/${id}`, name),
   workspace: () => json<T.WorkspaceInfo>("GET", "/api/workspace"),
   setWorkspace: (b: { enabled: boolean; path?: string }) => json<T.WorkspaceInfo>("PUT", "/api/workspace", b),
   workspaceEntries: (path: string) => json<T.WorkspaceEntry[]>("GET", `/api/workspace/entries?path=${encodeURIComponent(path)}`),
@@ -251,6 +246,16 @@ export const api = {
   createInvite: (b: { role?: T.Role; note?: string; valid_hours?: number }) =>
     json<{ code: string; invite: T.Invite }>("POST", "/api/admin/invites", b),
   deleteInvite: (id: string) => json<void>("DELETE", `/api/admin/invites/${id}`),
+  remoteSettings: () => json<T.RemoteSettings>("GET", "/api/admin/remote"),
+  setRemoteSettings: (b: Partial<Omit<T.RemoteSettings, "server_key" | "has_turn_credential">> & { turn_credential?: string }) =>
+    json<T.RemoteSettings>("PUT", "/api/admin/remote", b),
+  remoteStatus: () => json<{ enabled: boolean }>("GET", "/api/remote"),
+  createPairing: () => json<T.PairingInvite>("POST", "/api/remote/pairings"),
+  pendingPairings: () => json<T.PendingPairing[]>("GET", "/api/remote/pairings/pending"),
+  decidePairing: (id: string, allow: boolean) => json<void>("POST", `/api/remote/pairings/${id}/decide`, { allow }),
+  remoteDevices: () => json<T.RemoteDevice[]>("GET", "/api/remote/devices"),
+  renameRemoteDevice: (id: string, name: string) => json<void>("PATCH", `/api/remote/devices/${id}`, { name }),
+  revokeRemoteDevice: (id: string) => json<void>("DELETE", `/api/remote/devices/${id}`),
   serverSettings: () => json<{ public_url: string | null }>("GET", "/api/admin/server"),
   setServerSettings: (public_url: string) => json<{ public_url: string | null }>("PUT", "/api/admin/server", { public_url }),
   googleSettings: () => json<T.GoogleOAuthSettings>("GET", "/api/admin/oauth/google"),

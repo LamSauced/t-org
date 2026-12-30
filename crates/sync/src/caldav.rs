@@ -166,16 +166,25 @@ impl Client {
     /// Resolve an href from the server against the base URL.
     /// The result is in canonical form (see [`canonical_url`]), so the same
     /// resource always compares equal however the server encoded it.
+    /// Cross-origin hrefs are refused so credentials are never sent elsewhere.
     pub fn resolve(&self, href: &str) -> Result<Url> {
         let u = self
             .base
             .join(href.trim())
             .map_err(|e| Error::Protocol(format!("bad href {href:?}: {e}")))?;
+        if u.origin() != self.base.origin() {
+            return Err(Error::Protocol(format!(
+                "refusing cross-origin href {href:?}"
+            )));
+        }
         Ok(canonical_url(u))
     }
 
     fn request(&self, m: Method, url: &Url) -> reqwest::RequestBuilder {
         let r = http(self.access).request(m, url.clone());
+        if url.origin() != self.base.origin() {
+            return r;
+        }
         match &self.creds {
             Credentials::Basic { username, password } => r.basic_auth(username, Some(password)),
             Credentials::Bearer(t) => r.bearer_auth(t),
@@ -632,5 +641,23 @@ mod tests {
         );
         assert_eq!(c("http://h/a%2fb/c%20d.ics"), "http://h/a%2Fb/c%20d.ics");
         assert_eq!(c("http://h/100%/x"), "http://h/100%/x");
+    }
+
+    #[test]
+    fn resolve_refuses_cross_origin_href() {
+        let c = Client::new(
+            "https://cal.example.com/dav/",
+            Credentials::Bearer("tok".into()),
+        )
+        .unwrap();
+        assert!(c.resolve("/dav/work/").is_ok());
+        assert!(matches!(
+            c.resolve("http://evil.example/steal"),
+            Err(Error::Protocol(_))
+        ));
+        assert!(matches!(
+            c.resolve("http://cal.example.com/downgrade"),
+            Err(Error::Protocol(_))
+        ));
     }
 }

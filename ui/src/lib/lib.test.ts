@@ -58,3 +58,26 @@ describe("chat attachments", () => {
     expect(splitAttachments("no files here")).toEqual({ text: "no files here", files: [] });
   });
 });
+
+import { pairDigest, pairRequest, parsePairing, newDeviceKey } from "./pairing";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+
+describe("pairing", () => {
+  it("matches the server's digest (vector from crates/core/src/remote/tests.rs)", () => {
+    expect(bytesToHex(pairDigest("ab".repeat(32), "code123", "cd".repeat(32), "Pixel 8"))).toBe(
+      "c4d6f4cc55d810484b1caad2f7a35c7898b29888776ec8c063ce154428243512",
+    );
+  });
+  it("parses links and signs requests", () => {
+    const payload = { v: 1, s: "ab".repeat(32), c: "code123", r: ["wss://relay.one"], n: "Home" };
+    const b64 = btoa(JSON.stringify(payload)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const p = parsePairing(`https://me.github.io/t-org/#pair=${b64}`);
+    expect(p).toEqual(payload);
+    expect(parsePairing(b64)).toEqual(payload);
+    expect(() => parsePairing("https://x/#pair=bm9wZQ")).toThrow();
+    const d = newDeviceKey();
+    const req = pairRequest(p, d, "Pixel 8");
+    expect(schnorr.verify(hexToBytes(req.signature), pairDigest(p.s, p.c, d.public, "Pixel 8"), hexToBytes(d.public))).toBe(true);
+  });
+});

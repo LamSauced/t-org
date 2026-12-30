@@ -41,6 +41,7 @@ const MAX_PAYLOAD: usize = 3000;
 const TTL_SECS: u32 = 24 * 60 * 60;
 /// Subscriptions that fail this many times in a row are dropped.
 const MAX_FAILURES: i64 = 10;
+const MAX_SUBSCRIPTIONS_PER_USER: i64 = 20;
 
 /// What a notification shows. `url` is opened (within the app) when tapped.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -261,6 +262,16 @@ impl Core {
         let id = self
             .db()
             .write(move |c| {
+                let count: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM push_subscriptions WHERE user_id = ?1 AND endpoint != ?2",
+                    params![uid.to_string(), endpoint],
+                    |r| r.get(0),
+                )?;
+                if count >= MAX_SUBSCRIPTIONS_PER_USER {
+                    return Err(Error::invalid(format!(
+                        "at most {MAX_SUBSCRIPTIONS_PER_USER} push subscriptions per user; remove an old one first"
+                    )));
+                }
                 let label: String = match sid {
                     Some(s) => c
                         .query_row("SELECT device_name FROM sessions WHERE id = ?1", [s.to_string()], |r| r.get(0))
@@ -411,21 +422,39 @@ impl Core {
         Ok(report)
     }
 
-    /// VAPID `sub`: the public URL if it's https, else a placeholder contact.
+    /// VAPID `sub`: the public URL if it's https, else the remote web app URL
+    /// when remote access is enabled (Apple rejects `.invalid`), else a placeholder.
     async fn push_subject(&self) -> String {
-        let url = self
+        let (public_url, remote_web_app) = self
             .db()
             .read(|c| {
-                Ok(get(c, "server.public_url")?
-                    .and_then(|v| serde_json::from_str::<String>(&v).ok()))
+                let public_url = get(c, "server.public_url")?
+                    .and_then(|v| serde_json::from_str::<String>(&v).ok());
+                let remote_web_app = get(c, "remote.settings")?
+                    .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+                    .filter(|v| v["enabled"].as_bool() == Some(true))
+                    .map(|v| {
+                        v["web_app_url"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(crate::remote::DEFAULT_WEB_APP)
+                            .to_owned()
+                    });
+                Ok((public_url, remote_web_app))
             })
             .await
-            .ok()
-            .flatten();
-        match url {
-            Some(u) if u.starts_with("https://") => u,
-            _ => "mailto:admin@t-org.invalid".into(),
+            .unwrap_or((None, None));
+        if let Some(u) = public_url
+            && u.starts_with("https://")
+        {
+            return u;
         }
+        if let Some(u) = remote_web_app
+            && u.starts_with("https://")
+        {
+            return u;
+        }
+        "mailto:admin@t-org.invalid".into()
     }
 
     async fn deliver(&self, key: &SecretKey, subject: &str, s: &Sub, payload: &[u8]) -> Delivery {
@@ -492,6 +521,7 @@ impl Core {
     /// Deliver server events as pushes until the task is dropped/aborted.
     pub async fn run_push_sender(self) {
         let mut events = self.subscribe();
+        let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
         loop {
             let ev = match events.recv().await {
                 Ok(ev) => ev,
@@ -504,13 +534,26 @@ impl Core {
             let Some(msg) = self.push_message_for(ev.user_id, &ev.event).await else {
                 continue;
             };
-            if let Err(e) = self.push_to_user(ev.user_id, &msg).await {
-                tracing::warn!(error = %e, "push failed");
-            }
+            let Ok(permit) = limit.clone().try_acquire_owned() else {
+                tracing::warn!("push sender busy; skipping notification");
+                continue;
+            };
+            let core = self.clone();
+            let user = ev.user_id;
+            tokio::spawn(async move {
+                let _permit = permit;
+                if let Err(e) = core.push_to_user(user, &msg).await {
+                    tracing::warn!(error = %e, "push failed");
+                }
+            });
         }
     }
 
-    async fn push_message_for(&self, user: Uuid, ev: &ServerEvent) -> Option<PushMessage> {
+    pub(crate) async fn push_message_for(
+        &self,
+        user: Uuid,
+        ev: &ServerEvent,
+    ) -> Option<PushMessage> {
         match ev {
             ServerEvent::Reminder {
                 item_id,
@@ -549,6 +592,15 @@ impl Core {
                 body: title.clone(),
                 tag: format!("approval:{call_id}"),
                 url: format!("/#/chat/{conversation_id}"),
+            }),
+            ServerEvent::PairingRequest {
+                request_id,
+                device_name,
+            } => Some(PushMessage {
+                title: "Allow a new device?".into(),
+                body: format!("{device_name} wants to connect to your t-org"),
+                tag: format!("pairing:{request_id}"),
+                url: "/#/settings/devices".into(),
             }),
             ServerEvent::Changed { .. } => None,
         }

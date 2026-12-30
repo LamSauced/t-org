@@ -4,7 +4,7 @@
   import { disablePush, enablePush, pushSupport } from "../../lib/push";
   import { fmtRelative } from "../../lib/time";
   import type { PushSubscriptionInfo } from "../../lib/types";
-  import { fail, session, toast } from "../../lib/state.svelte";
+  import { fail, session, signOut, toast } from "../../lib/state.svelte";
 
   let name = $state(session.user?.display_name ?? "");
   let current = $state("");
@@ -95,7 +95,11 @@
   <h2>Profile</h2>
   <p class="muted small">Signed in as <strong>{session.user?.username}</strong>{session.user?.role === "admin" ? " (admin)" : ""}.</p>
   <label><span>Display name</span><input bind:value={name} required maxlength="64" /></label>
-  <div><button class="primary" type="submit">Save</button></div>
+  <div class="row wrap">
+    <button class="primary" type="submit">Save</button>
+    <span class="spacer"></span>
+    <button type="button" onclick={signOut}>Sign out</button>
+  </div>
 </form>
 
 <form class="card stack" onsubmit={changePassword}>

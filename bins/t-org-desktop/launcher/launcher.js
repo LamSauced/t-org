@@ -52,6 +52,7 @@ function render(s) {
   // First start: keep the default (on); afterwards, what was chosen.
   if (s.config.mode) $("folders").checked = s.config.allow_folders;
   $("url").value = s.config.server_url || "";
+  $("device-name").value = s.device_name || "";
   $("autostart").checked = s.autostart;
   $("where").textContent = s.data_dir ? `Data on this computer is kept in ${s.data_dir}` : "";
 }
@@ -70,6 +71,10 @@ async function start() {
       status("Starting t-org on this computer…");
       s = await invoke("start_host", { lan: s.config.lan, allowCommands: s.config.allow_commands, allowFolders: s.config.allow_folders });
       await afterHostStarted(s);
+    } else if (mode === "paired") {
+      status(`Connecting to ${s.paired_name || "your t-org"}…`);
+      await invoke("connect_paired");
+      await openApp();
     } else {
       status(`Connecting to ${s.config.server_url}…`);
       await invoke("connect", { url: s.config.server_url });
@@ -88,6 +93,26 @@ $("host-form").addEventListener("submit", (ev) => {
     status("Starting t-org on this computer…");
     const s = await invoke("start_host", { lan: $("lan").checked, allowCommands: $("commands").checked, allowFolders: $("folders").checked });
     await afterHostStarted(s);
+  });
+});
+
+window.__TAURI__.event.listen("pairing-waiting", () => {
+  show("pair-waiting");
+  status("Waiting for you to allow this device…");
+});
+
+$("pair-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  busy(ev.target, async () => {
+    status("Pairing…");
+    try {
+      const name = await invoke("pair_server", { link: $("pair-link").value, deviceName: $("device-name").value });
+      status(`Connecting to ${name}…`);
+      await invoke("connect_paired");
+      await openApp();
+    } finally {
+      show("pair-waiting", false);
+    }
   });
 });
 

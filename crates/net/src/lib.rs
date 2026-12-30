@@ -167,6 +167,34 @@ pub fn configure(builder: ClientBuilder, access: Access, max_redirects: usize) -
     }
 }
 
+/// Same as [`configure`], but also rejects any cross-origin redirect so
+/// custom secret headers (e.g. `X-Api-Key`) are never forwarded to another host.
+pub fn configure_same_origin(
+    builder: ClientBuilder,
+    access: Access,
+    max_redirects: usize,
+) -> ClientBuilder {
+    let builder = match access {
+        Access::Any => builder,
+        Access::PublicOnly => builder.no_proxy().dns_resolver(Arc::new(PublicResolver)),
+    };
+    builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= max_redirects {
+            return attempt.stop();
+        }
+        if let Some(first) = attempt.previous().first()
+            && attempt.url().origin() != first.origin()
+        {
+            let target = attempt.url().origin().ascii_serialization();
+            return attempt.error(Blocked(format!("cross-origin redirect to {target}")));
+        }
+        match check_url(attempt.url(), access) {
+            Ok(()) => attempt.follow(),
+            Err(e) => attempt.error(e),
+        }
+    }))
+}
+
 /// Find a [`Blocked`] anywhere in an error's source chain (reqwest wraps it).
 pub fn find_blocked<'a>(err: &'a (dyn StdError + 'static)) -> Option<&'a Blocked> {
     let mut cur: Option<&'a (dyn StdError + 'static)> = Some(err);
@@ -260,5 +288,54 @@ mod tests {
         )
         .await;
         assert!(accept.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn same_origin_policy_blocks_cross_origin_redirects() {
+        let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_a = listener_a.local_addr().unwrap();
+        let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_b = listener_b.local_addr().unwrap();
+        let server_a = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener_a.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 1024];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let resp = if req.starts_with("GET /same ") {
+                        "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 0\r\n\r\n"
+                            .to_owned()
+                    } else if req.starts_with("GET /cross ") {
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: http://{addr_b}/steal\r\nContent-Length: 0\r\n\r\n"
+                        )
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_owned()
+                    };
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let client = configure_same_origin(reqwest::Client::builder(), Access::Any, 5)
+            .build()
+            .unwrap();
+        let ok = client
+            .get(format!("http://{addr_a}/same"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+        let err = client
+            .get(format!("http://{addr_a}/cross"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(find_blocked(&err).is_some(), "expected blocked: {err:?}");
+        server_a.abort();
+        drop(listener_b);
     }
 }

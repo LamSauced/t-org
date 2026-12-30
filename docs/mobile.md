@@ -3,6 +3,13 @@
 Two ways to use t-org on a phone, both talking to a t-org server (a home server,
 or the desktop app with "Let other devices on my network connect").
 
+## Away from home (remote access)
+
+With remote access on (Admin → Server), pair the phone from Settings → Devices →
+Pair a device: scan the QR code with the phone's camera. It opens the t-org web
+app (GitHub Pages) and connects to your server from anywhere, with no router
+setup or VPN. See [remote.md](remote.md).
+
 ## Web app (iPhone, iPad, Android)
 
 Open the server's address in the browser and add it to the Home Screen

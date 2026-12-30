@@ -53,6 +53,23 @@ Open work as of 2026-12-30 (all planned milestones done; deployment docs + Docke
       from the server's model list (llama.cpp reports `input_modalities`); indexing uploads (not just the
       folder) into memory; image thumbnails in chat; watching a custom folder for changes instead of rescanning.
 
+## Remote access (started 2026-12-30; design in docs/remote.md)
+- [x] Step 1: server identity, pairing (QR/link, one-time codes, Allow/Deny on by default, users pair their own
+      devices), paired devices list (rename/remove), Admin → Server settings, `t-org-server pair`, `config remote`.
+- [x] Step 2: the connection: Nostr signaling (signed + encrypted, paired keys only), WebRTC via str0m with STUN,
+      API + live events over the data channel through the existing routes (device acts only as its user), flow
+      control, removal closes open sessions, admin status; browser client (`ui/src/lib/remote/`); dev relay.
+      Tested with Rust (str0m client) and Chromium, through a local relay and the public ones.
+- [x] Step 3: web app on GitHub Pages: `build:pages` (relative paths, own CSP allowing wss:), Connect screen
+      (camera QR scan via BarcodeDetector/jsQR, paste or open the link), waiting-for-approval, indicator (direct /
+      relayed / can't reach + retry), offline screen, Forget this server, API version check, Pages workflow,
+      subfolder-safe manifest + service worker. **To publish: repo Settings → Pages → Source: GitHub Actions.**
+- [ ] Step 4: desktop and Android: "connect to a paired server" in the launcher.
+- [ ] Step 5: tests across two simulated NATs, relay-only (TURN), tampered server key, revoked device, relays down.
+- [ ] Later: passkeys / TOTP for remote sign-in; limits on what remote sessions may do (commands/folders);
+      trickle ICE (faster connects on slow networks); a reconnect test that drops the connection mid-stream;
+      TURN on the server side (today TURN is used by the device only, which covers most networks).
+
 ## Follow-ups
 - MCP: resources and prompts, OAuth for remote servers, `tools/list_changed` (manual reconnect for now).
 - Approvals: summaries exist for deletes and email; MCP and custom tools still show raw arguments.

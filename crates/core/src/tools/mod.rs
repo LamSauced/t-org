@@ -339,13 +339,13 @@ impl Core {
     /// servers that can't be reached are skipped (their status shows in settings).
     pub async fn tool_registry(&self, ctx: &UserCtx) -> Result<ToolRegistry> {
         let mut r = ToolRegistry::builtin();
-        for def in custom::defs_for(self, ctx).await? {
-            r.add(def);
-        }
         for def in self.workspace_tool_defs(ctx).await? {
             r.add(def);
         }
         for def in self.email_tool_defs(ctx).await? {
+            r.add(def);
+        }
+        for def in custom::defs_for(self, ctx).await? {
             r.add(def);
         }
         for def in self.mcp_tool_defs(ctx).await? {

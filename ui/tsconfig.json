@@ -12,7 +12,9 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "allowJs": false,
-    "noEmit": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true
   },
   "include": ["src/**/*.ts", "src/**/*.svelte"]
 }

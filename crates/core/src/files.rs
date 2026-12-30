@@ -161,7 +161,7 @@ impl Core {
                 )?;
                 if used + size > QUOTA_BYTES {
                     return Err(Error::invalid(format!(
-                        "your files would exceed {} MB; delete some under Settings → Email",
+                        "your files would exceed {} MB; delete some under Settings → Files",
                         QUOTA_BYTES / (1024 * 1024)
                     )));
                 }

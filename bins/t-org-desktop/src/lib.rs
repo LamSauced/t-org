@@ -1,6 +1,8 @@
-//! t-org desktop: a window onto a t-org server, either one hosted inside this
-//! app ("this computer") or a remote one. The bundled launcher page picks the
-//! mode; after that the window shows the server's own web UI.
+//! t-org desktop: a window onto a t-org server: one hosted inside this app
+//! ("this computer"), one at an address, or a paired one reached through
+//! remote access (from anywhere; a local proxy serves the UI and forwards the
+//! API through the encrypted connection). The bundled launcher page picks the
+//! mode; after that the window shows the server's web UI.
 //!
 //! Security model:
 //! - App commands (start the server, create the first admin, …) are allowed
@@ -20,12 +22,14 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 #[cfg(desktop)]
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_opener::OpenerExt;
+use torg_remote::client::RemoteClient;
+use torg_remote::proxy::Proxy;
 
 mod config;
 #[cfg_attr(mobile, path = "host_mobile.rs")]
@@ -35,9 +39,16 @@ use config::DesktopConfig;
 
 const MAIN: &str = "main";
 
+/// A paired server's connection and the local address showing it.
+struct PairedConn {
+    client: std::sync::Arc<RemoteClient>,
+    proxy: Proxy,
+}
+
 pub struct AppState {
     config: Mutex<DesktopConfig>,
     host: tokio::sync::Mutex<Option<host::Host>>,
+    paired: tokio::sync::Mutex<Option<PairedConn>>,
     /// Origin of the server the window shows (navigation stays within it).
     server_origin: Mutex<Option<String>>,
 }
@@ -76,6 +87,23 @@ struct LauncherState {
     data_dir: String,
     /// Phones only connect to servers.
     mobile: bool,
+    /// The paired server's name, if this device is paired.
+    paired_name: Option<String>,
+    /// A name to suggest for this device when pairing.
+    device_name: String,
+}
+
+fn default_device_name() -> String {
+    if cfg!(target_os = "android") {
+        return "Android phone".into();
+    }
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|h| h.trim().to_owned())
+        .filter(|h| !h.is_empty());
+    host.unwrap_or_else(|| "This computer".into())
 }
 
 #[cfg(desktop)]
@@ -108,7 +136,70 @@ async fn get_state(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Laun
             .map(|d| d.display().to_string())
             .unwrap_or_default(),
         mobile: cfg!(mobile),
+        paired_name: state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .paired
+            .as_ref()
+            .map(|p| p.name.clone()),
+        device_name: default_device_name(),
     })
+}
+
+/// Pair with the server in a pairing link (emits `pairing-waiting` while the
+/// user must allow this device), then use it. Returns the server's name.
+#[tauri::command]
+async fn pair_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    link: String,
+    device_name: String,
+) -> CmdResult<String> {
+    let name = if device_name.trim().is_empty() {
+        default_device_name()
+    } else {
+        device_name
+    };
+    let waiting = app.clone();
+    let paired = torg_remote::client::pair(&link, &name, move || {
+        let _ = waiting.emit("pairing-waiting", ());
+    })
+    .await
+    .map_err(err)?;
+    if let Some(h) = state.host.lock().await.take() {
+        h.stop().await;
+    }
+    *state.paired.lock().await = None;
+    let mut c = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    c.mode = Some("paired".into());
+    let server = paired.name.clone();
+    c.paired = Some(paired);
+    c.save(&app).map_err(err)?;
+    Ok(server)
+}
+
+/// Connect to the paired server (starting the local proxy). Returns its address.
+#[tauri::command]
+async fn connect_paired(state: State<'_, AppState>) -> CmdResult<String> {
+    let mut slot = state.paired.lock().await;
+    if slot.is_none() {
+        let paired = state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .paired
+            .clone()
+            .ok_or("this device isn't paired with a server")?;
+        let client = RemoteClient::new(paired).map_err(err)?;
+        let proxy = torg_remote::proxy::start_fixed(client.clone())
+            .await
+            .map_err(err)?;
+        *slot = Some(PairedConn { client, proxy });
+    }
+    let p = slot.as_ref().expect("set above");
+    p.client.connect().await.map_err(err)?;
+    Ok(p.proxy.url())
 }
 
 /// Start (or restart with new options) the server on this computer.
@@ -121,6 +212,7 @@ async fn start_host(
     allow_folders: bool,
 ) -> CmdResult<LauncherState> {
     {
+        *state.paired.lock().await = None;
         let mut host = state.host.lock().await;
         let same = host
             .as_ref()
@@ -184,10 +276,11 @@ async fn connect(app: AppHandle, state: State<'_, AppState>, url: String) -> Cmd
     if !ok {
         return Err(format!("{url} doesn't look like a t-org server"));
     }
-    // Hosting stops when switching to another server.
+    // Hosting (or a paired connection) stops when switching to another server.
     if let Some(h) = state.host.lock().await.take() {
         h.stop().await;
     }
+    *state.paired.lock().await = None;
     let mut c = state.config.lock().unwrap_or_else(|e| e.into_inner());
     c.mode = Some("remote".into());
     c.server_url = Some(url.clone());
@@ -214,6 +307,7 @@ fn normalize_server_url(raw: &str) -> CmdResult<String> {
 async fn open_app(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     let target = {
         let host = state.host.lock().await;
+        let paired = state.paired.lock().await;
         let c = state.config.lock().unwrap_or_else(|e| e.into_inner());
         match c.mode.as_deref() {
             Some("host") => host
@@ -221,6 +315,10 @@ async fn open_app(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
                 .map(|h| h.url().to_owned())
                 .ok_or("the server on this computer isn't running")?,
             Some("remote") => c.server_url.clone().ok_or("no server chosen")?,
+            Some("paired") => paired
+                .as_ref()
+                .map(|p| p.proxy.url())
+                .ok_or("not connected to the paired server")?,
             _ => return Err("choose this computer or a server first".into()),
         }
     };
@@ -230,11 +328,13 @@ async fn open_app(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
 fn show_server(app: &AppHandle, state: &AppState, target: &str) -> CmdResult<()> {
     let url = Url::parse(target).map_err(err)?;
     let origin = origin_of(&url);
-    // Server pages may show notifications, nothing else.
+    // Server pages may show notifications and switch back to the launcher.
     app.add_capability(
         CapabilityBuilder::new(format!("server-{}", origin.replace([':', '/', '.'], "-")))
+            .local(false)
             .remote(format!("{origin}/*"))
             .window(MAIN)
+            .permission("allow-switch-server")
             .permission("notification:allow-notify")
             .permission("notification:allow-is-permission-granted")
             .permission("notification:allow-request-permission"),
@@ -247,6 +347,12 @@ fn show_server(app: &AppHandle, state: &AppState, target: &str) -> CmdResult<()>
     let w = app.get_webview_window(MAIN).ok_or("no window")?;
     w.navigate(url).map_err(err)?;
     Ok(())
+}
+
+#[tauri::command]
+fn switch_server(app: AppHandle) -> CmdResult<()> {
+    let w = app.get_webview_window(MAIN).ok_or("no window")?;
+    w.navigate(launcher_url("?switch=1")).map_err(err)
 }
 
 #[tauri::command]
@@ -432,13 +538,17 @@ pub fn run() {
             create_admin,
             connect,
             open_app,
-            set_autostart
+            set_autostart,
+            pair_server,
+            connect_paired,
+            switch_server
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             app.manage(AppState {
                 config: Mutex::new(DesktopConfig::load(&handle)),
                 host: tokio::sync::Mutex::new(None),
+                paired: tokio::sync::Mutex::new(None),
                 server_origin: Mutex::new(None),
             });
             build_window(&handle, hidden)?;

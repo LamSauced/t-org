@@ -16,6 +16,8 @@ use crate::extract::{Auth, ClientIp, IdPath, Json};
 pub struct Health {
     status: &'static str,
     version: &'static str,
+    /// API compatibility: the web app warns when it expects a different one.
+    api: u32,
     /// True on a fresh install with no accounts: create an admin first.
     setup_required: bool,
     /// Google/Microsoft calendar sign-in is enabled (work in progress).
@@ -26,6 +28,7 @@ pub async fn health(State(s): State<AppState>) -> ApiResult<axum::Json<Health>> 
     Ok(axum::Json(Health {
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
+        api: crate::API_VERSION,
         setup_required: s.core.user_count().await? == 0,
         oauth_sync: s.core.config().oauth_sync,
     }))
@@ -61,6 +64,7 @@ impl From<LoginResult> for LoginResp {
 pub async fn login(
     State(s): State<AppState>,
     ClientIp(ip): ClientIp,
+    remote: Option<axum::Extension<crate::extract::RemoteOrigin>>,
     Json(req): Json<LoginReq>,
 ) -> ApiResult<axum::Json<LoginResp>> {
     let key = format!(
@@ -70,6 +74,14 @@ pub async fn login(
     );
     if s.limiter.is_blocked(&key) {
         return Err(ApiError::TooManyRequests);
+    }
+    // A paired device may only sign in as the user it was paired for; check
+    // before creating a session or clearing the rate limiter.
+    if let Some(axum::Extension(o)) = remote
+        && s.core.user_id_for_username(&req.username).await? != Some(o.user_id)
+    {
+        s.limiter.record_failure(&key);
+        return Err(ApiError::Core(torg_core::Error::Unauthorized));
     }
     match s
         .core
@@ -91,8 +103,12 @@ pub async fn login(
 
 pub async fn register(
     State(s): State<AppState>,
+    remote: Option<axum::Extension<crate::extract::RemoteOrigin>>,
     Json(req): Json<Registration>,
 ) -> ApiResult<impl IntoResponse> {
+    if remote.is_some() {
+        return Err(ApiError::Core(torg_core::Error::Forbidden));
+    }
     let res = s.core.register(req).await?;
     Ok((StatusCode::CREATED, axum::Json(LoginResp::from(res))))
 }

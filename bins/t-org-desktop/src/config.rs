@@ -6,7 +6,8 @@ use tauri::{AppHandle, Manager};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopConfig {
-    /// "host" (a server inside this app) or "remote"; unset on first start.
+    /// "host" (a server inside this app), "remote" (a server address) or
+    /// "paired" (a server reached through remote access); unset on first start.
     pub mode: Option<String>,
     /// Remote server, e.g. "http://192.168.1.5:7700".
     pub server_url: Option<String>,
@@ -16,6 +17,8 @@ pub struct DesktopConfig {
     pub allow_commands: bool,
     /// Hosting: let the admin point the assistant's working folder at any folder here.
     pub allow_folders: bool,
+    /// The server this device is paired with (includes this device's key).
+    pub paired: Option<torg_remote::client::PairedServer>,
 }
 
 impl DesktopConfig {
@@ -40,6 +43,12 @@ impl DesktopConfig {
         }
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        // It may hold this device's pairing key: readable by this user only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
         std::fs::rename(tmp, p)?;
         Ok(())
     }

@@ -19,12 +19,16 @@ jobs:
         include:
           - os: ubuntu-22.04
             args: ""
+            rust_target: ""
           - os: windows-latest
             args: ""
+            rust_target: ""
           - os: macos-latest
             args: "--target aarch64-apple-darwin"
-          - os: macos-13
+            rust_target: "aarch64-apple-darwin"
+          - os: macos-latest
             args: "--target x86_64-apple-darwin"
+            rust_target: "x86_64-apple-darwin"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +38,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
@@ -50,10 +56,25 @@ jobs:
           projectPath: bins/t-org-desktop
           tauriScript: npx --yes @tauri-apps/cli@2
           args: ${{ matrix.args }}
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-          releaseName: t-org ${{ github.ref_name }}
-          releaseDraft: true
-          prerelease: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}-${{ matrix.rust_target || 'native' }}
+          if-no-files-found: warn
+          path: |
+            target/**/release/bundle/**/*.dmg
+            target/**/release/bundle/**/*.app.tar.gz
+            target/**/release/bundle/**/*.msi
+            target/**/release/bundle/**/*.exe
+            target/**/release/bundle/**/*.deb
+            target/**/release/bundle/**/*.rpm
+            target/**/release/bundle/**/*.AppImage
+            bins/t-org-desktop/target/**/release/bundle/**/*.dmg
+            bins/t-org-desktop/target/**/release/bundle/**/*.app.tar.gz
+            bins/t-org-desktop/target/**/release/bundle/**/*.msi
+            bins/t-org-desktop/target/**/release/bundle/**/*.exe
+            bins/t-org-desktop/target/**/release/bundle/**/*.deb
+            bins/t-org-desktop/target/**/release/bundle/**/*.rpm
+            bins/t-org-desktop/target/**/release/bundle/**/*.AppImage
 
   android:
     # Phone app: connects to a t-org server (no hosting on phones).
@@ -78,16 +99,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      # The app carries the web UI for paired servers (served by its local proxy).
+      - name: Web UI
+        working-directory: ui
+        run: npm ci && npm run build
       - name: Generate the Android project
         working-directory: bins/t-org-desktop
         run: |
           npx --yes @tauri-apps/cli@2 android init --ci
           # Home servers are often plain http:// on the LAN: allow it in release builds too.
           sed -i 's/manifestPlaceholders\["usesCleartextTraffic"\] = "false"/manifestPlaceholders["usesCleartextTraffic"] = "true"/' gen/android/app/build.gradle.kts
+          grep -q 'usesCleartextTraffic.*=.*"true"' gen/android/app/build.gradle.kts
           grep -n usesCleartextTraffic gen/android/app/build.gradle.kts
       - name: Build the APK
         working-directory: bins/t-org-desktop
-        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 armv7 x86_64
+        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 --target armv7 --target x86_64
       - name: Sign
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -95,7 +123,11 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           BT="$ANDROID_HOME/build-tools/35.0.0"
-          APK=$(find bins/t-org-desktop/gen/android -name '*release-unsigned.apk' | head -1)
+          APK=$(find bins/t-org-desktop/gen/android -name '*universal-release-unsigned.apk' | head -1)
+          if [ -z "$APK" ]; then
+            APK=$(find bins/t-org-desktop/gen/android -name '*release-unsigned.apk' | head -1)
+          fi
+          test -f "$APK"
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > release.jks
           else
@@ -113,12 +145,6 @@ jobs:
         with:
           name: t-org-android.apk
           path: t-org-android.apk
-      - name: Attach to the release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          files: t-org-android.apk
 
   server:
     strategy:
@@ -141,10 +167,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
       - name: Web UI
         working-directory: ui
         run: npm ci && npm run build
-      - run: cargo build --release -p t-org-server
+      - run: cargo build --release --locked -p t-org-server
       - name: Rename
         shell: bash
         run: |
@@ -154,9 +182,20 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}
-      - name: Attach to the release
-        if: github.ref_type == 'tag'
+
+  release:
+    needs: [desktop, android, server]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create draft release
         uses: softprops/action-gh-release@v2
         with:
           draft: true
-          files: ${{ matrix.name }}
+          prerelease: false
+          name: t-org ${{ github.ref_name }}
+          files: dist/**/*

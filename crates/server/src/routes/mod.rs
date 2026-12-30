@@ -15,6 +15,7 @@ mod memory;
 mod organizer;
 mod providers;
 mod push;
+mod remote;
 mod sync;
 mod tools;
 mod workspace;
@@ -23,6 +24,21 @@ pub fn api() -> Router<AppState> {
     Router::new()
         .route("/health", get(auth::health))
         .route("/auth/login", post(auth::login))
+        .route("/remote/pair", post(remote::pair))
+        .route("/remote/pair/{id}", get(remote::pair_status))
+        .route("/remote", get(remote::status))
+        .route("/remote/pairings", post(remote::create_pairing))
+        .route("/remote/pairings/pending", get(remote::pending))
+        .route("/remote/pairings/{id}/decide", post(remote::decide))
+        .route("/remote/devices", get(remote::devices))
+        .route(
+            "/remote/devices/{id}",
+            patch(remote::rename_device).delete(remote::revoke_device),
+        )
+        .route(
+            "/admin/remote",
+            get(remote::get_settings).put(remote::put_settings),
+        )
         .route("/auth/register", post(auth::register))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/sessions", get(auth::list_sessions))

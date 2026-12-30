@@ -67,6 +67,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ConfigCmd,
     },
+    /// Pair a device for remote access: prints a QR code and a link (valid 10
+    /// minutes, once). Run at the server, so no confirmation is needed.
+    Pair {
+        /// The account the device signs in to.
+        #[arg(long)]
+        user: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -115,6 +122,24 @@ enum ConfigCmd {
         /// Built-in model: the matching tokenizer.json.
         #[arg(long, requires = "gguf")]
         tokenizer: Option<PathBuf>,
+    },
+    /// Remote access (connect from anywhere through paired devices).
+    Remote {
+        /// Turn remote access on or off.
+        #[arg(long, value_parser = ["on", "off"])]
+        state: Option<String>,
+        /// New devices need the user's OK on a signed-in device ("on", the default) or not.
+        #[arg(long, value_parser = ["on", "off"])]
+        confirm: Option<String>,
+        /// Relays to find each other through (wss:// addresses, comma-separated; "" = defaults).
+        #[arg(long)]
+        relays: Option<String>,
+        /// Where the web app is published ("" = default).
+        #[arg(long)]
+        web_app_url: Option<String>,
+        /// Name shown to devices when pairing.
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Configure the Google OAuth client used for Google Calendar sync (work in progress).
     Google {
@@ -306,13 +331,40 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    match cli.cmd.unwrap_or(Cmd::Serve(ServeArgs::default())) {
+    // No subcommand means `serve`; still honour T_ORG_BIND then.
+    let default_serve = || {
+        Cmd::Serve(ServeArgs {
+            bind: std::env::var("T_ORG_BIND")
+                .ok()
+                .filter(|b| !b.trim().is_empty()),
+        })
+    };
+    match cli.cmd.unwrap_or_else(default_serve) {
         Cmd::Serve(args) => serve(core, &data_dir, args.bind.or(file.bind)).await,
         Cmd::User { cmd } => user_cmd(&core, cmd).await,
         Cmd::Invite { cmd } => invite_cmd(&core, cmd).await,
         Cmd::Provider { cmd } => provider_cmd(&core, cmd).await,
         Cmd::Config { cmd } => config_cmd(&core, cmd).await,
+        Cmd::Pair { user } => pair_cmd(&core, &user).await,
     }
+}
+
+async fn pair_cmd(core: &Core, user: &str) -> Result<()> {
+    let op = AdminCtx::local_operator();
+    let invite = match core.create_pairing_for(&op, user).await {
+        Err(torg_core::Error::NotFound) => anyhow::bail!("no active user named {user:?}"),
+        r => r?,
+    };
+    println!("{}", torg_core::remote::qr_terminal(&invite.link)?);
+    println!(
+        "Scan with the device's camera, or open this link on it:\n\n  {}\n",
+        invite.link
+    );
+    println!(
+        "Valid until {} (10 minutes), for one device.",
+        invite.expires_at.strftime("%H:%M UTC")
+    );
+    Ok(())
 }
 
 async fn serve(core: Core, data_dir: &Path, bind: Option<String>) -> Result<()> {
@@ -607,6 +659,7 @@ async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
             println!("microsoft tenant:    {}", ms.tenant);
             println!("microsoft secret:    {}", ms.has_client_secret);
             let e = core.embedding_settings(&op).await?;
+            println!("embedding mode:      {}", e.mode);
             println!(
                 "embedding url:       {}",
                 e.base_url.as_deref().unwrap_or("(not set)")
@@ -619,6 +672,42 @@ async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
             println!(
                 "memory index:        {} chunks, {} embedded",
                 st.chunks, st.embedded
+            );
+            let r = core.remote_settings(&op).await?;
+            println!(
+                "remote access:       {}",
+                if r.enabled { "on" } else { "off" }
+            );
+            println!("remote confirm:      {}", r.confirm_pairing);
+            println!("remote relays:       {}", r.relays.join(", "));
+            println!("remote web app:      {}", r.web_app_url);
+            println!("remote server key:   {}", r.server_key);
+        }
+        ConfigCmd::Remote {
+            state,
+            confirm,
+            relays,
+            web_app_url,
+            name,
+        } => {
+            let r = core
+                .set_remote_settings(
+                    &op,
+                    torg_core::remote::RemoteSettingsInput {
+                        enabled: state.map(|s| s == "on"),
+                        confirm_pairing: confirm.map(|s| s == "on"),
+                        relays: relays.map(|r| r.split(',').map(|x| x.trim().to_owned()).collect()),
+                        web_app_url,
+                        name,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            println!(
+                "remote access {} (confirmation {}), relays: {}",
+                if r.enabled { "on" } else { "off" },
+                if r.confirm_pairing { "on" } else { "off" },
+                r.relays.join(", ")
             );
         }
         ConfigCmd::Embedding {

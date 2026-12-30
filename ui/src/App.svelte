@@ -1,5 +1,9 @@
 <script lang="ts">
   import Icon from "./components/Icon.svelte";
+  import RemoteIndicator from "./components/RemoteIndicator.svelte";
+  import { forgetServer, pendingPairing, remote, reconnect } from "./lib/remoteState.svelte";
+  import { API_VERSION, REMOTE_APP } from "./lib/version";
+  import Connect from "./views/Connect.svelte";
   import Toasts from "./components/Toasts.svelte";
   import { loadSession, navigate, router, session, signOut } from "./lib/state.svelte";
   import Admin from "./views/Admin.svelte";
@@ -25,16 +29,50 @@
 
   const section = $derived("/" + (router.route.path.split("/")[1] ?? ""));
 
-  // Signed in on the login/register route → go to chat.
+  // Signed in on the login/register route → go to chat (unless a pairing link is waiting).
   $effect(() => {
-    if (session.user && (section === "/" || section === "/register")) navigate("/chat");
+    if (session.user && (section === "/" || section === "/register" || (section === "/connect" && pendingPairing() === null))) navigate("/chat");
   });
+
+  async function retry() {
+    session.ready = false;
+    await reconnect();
+    await loadSession();
+  }
+
+  function forget() {
+    if (!confirm(`Forget ${remote.name || "this server"} on this device? You'll need to pair it again to connect.`)) return;
+    forgetServer();
+    navigate("/connect");
+  }
+
+  const versionNote = $derived(
+    session.serverApi === null || session.serverApi === API_VERSION
+      ? ""
+      : session.serverApi < API_VERSION
+        ? "Your t-org server is older than this app. Update the server to use everything here."
+        : "This app is older than your t-org server. Reload the page to update it.",
+  );
 </script>
 
-{#if !session.ready}
+{#if (REMOTE_APP && !remote.paired) || (section === "/connect" && (!session.user || pendingPairing() !== null))}
+  <Connect />
+{:else if !session.ready}
   <div class="boot" aria-busy="true"></div>
+{:else if !session.user && session.unreachable}
+  <div class="unreachable">
+    <div class="card stack">
+      <h1>Can't reach {remote.name || "your t-org server"}</h1>
+      <p class="small">{remote.error || "Check that the computer running t-org is on and online, then try again."}</p>
+      <div class="row wrap">
+        <button class="primary" onclick={retry}>Try again</button>
+        {#if remote.paired}<button class="ghost" onclick={forget}>Forget this server</button>{/if}
+      </div>
+    </div>
+  </div>
 {:else if !session.user}
   <Login />
+  {#if remote.paired}<div class="login-remote"><RemoteIndicator /></div>{/if}
 {:else}
   <div class="shell">
     <nav aria-label="Main">
@@ -45,12 +83,15 @@
         </a>
       {/each}
       <div class="spacer"></div>
+      <RemoteIndicator />
       <div class="me">
         <span class="small">{session.user.display_name}</span>
         <button class="ghost icon" onclick={signOut} title="Sign out" aria-label="Sign out"><Icon name="logout" size={18} /></button>
       </div>
     </nav>
     <main>
+      <RemoteIndicator banner />
+      {#if versionNote}<div class="version-note small" role="status">{versionNote}</div>{/if}
       {#if section === "/calendar"}
         <CalendarView />
       {:else if section === "/tasks"}
@@ -71,6 +112,11 @@
 
 <style>
   .boot { height: 100%; }
+  .unreachable { min-height: 100%; display: grid; place-items: center; padding: 1rem; }
+  .unreachable .card { width: min(420px, 100%); }
+  .unreachable h1 { font-size: 1.2rem; margin: 0; }
+  .login-remote { position: fixed; bottom: calc(0.75rem + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); }
+  .version-note { padding: 0.5rem 1rem; background: var(--accent-soft); border-bottom: 1px solid var(--border); }
   .shell { display: grid; grid-template-columns: var(--nav-w) 1fr; height: 100%; }
   nav {
     display: flex;
@@ -108,7 +154,7 @@
       border-right: 0;
       border-top: 1px solid var(--border);
     }
-    .brand, .spacer, .me { display: none; }
+    .brand, .spacer, .me, nav :global(.indicator) { display: none; }
     nav a { flex-direction: column; gap: 2px; font-size: 0.7rem; padding: 0.35rem 0.25rem; flex: 1; }
     main { grid-row: 1; }
   }

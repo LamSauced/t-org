@@ -358,22 +358,29 @@ fn fill_arg(template: &str, values: &HashMap<String, String>) -> String {
     fill(template, values, str::to_owned)
 }
 
-fn http_client(access: Access) -> &'static reqwest::Client {
+fn http_client(access: Access, same_origin: bool) -> &'static reqwest::Client {
     use std::sync::OnceLock;
     static OPEN: OnceLock<reqwest::Client> = OnceLock::new();
     static PUBLIC: OnceLock<reqwest::Client> = OnceLock::new();
-    let cell = match access {
-        Access::Any => &OPEN,
-        Access::PublicOnly => &PUBLIC,
+    static OPEN_SAME_ORIGIN: OnceLock<reqwest::Client> = OnceLock::new();
+    static PUBLIC_SAME_ORIGIN: OnceLock<reqwest::Client> = OnceLock::new();
+    let cell = match (access, same_origin) {
+        (Access::Any, false) => &OPEN,
+        (Access::PublicOnly, false) => &PUBLIC,
+        (Access::Any, true) => &OPEN_SAME_ORIGIN,
+        (Access::PublicOnly, true) => &PUBLIC_SAME_ORIGIN,
     };
     cell.get_or_init(|| {
         let b = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(HTTP_TIMEOUT)
             .user_agent(concat!("t-org/", env!("CARGO_PKG_VERSION")));
-        torg_net::configure(b, access, 5)
-            .build()
-            .expect("HTTP client configuration is valid")
+        let b = if same_origin {
+            torg_net::configure_same_origin(b, access, 5)
+        } else {
+            torg_net::configure(b, access, 5)
+        };
+        b.build().expect("HTTP client configuration is valid")
     })
 }
 
@@ -411,7 +418,8 @@ impl HttpTool {
                 q.append_pair(k, &values.get(k).cloned().unwrap_or_else(|| v.to_string()));
             }
         }
-        let mut req = http_client(self.access).request(method, url);
+        let mut req =
+            http_client(self.access, !self.secret_headers.is_empty()).request(method, url);
         for (k, v) in self.http.headers.iter().chain(&self.secret_headers) {
             req = req.header(k, v);
         }
@@ -484,10 +492,38 @@ impl ShellTool {
             }
         }
         cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
         cmd.kill_on_drop(true);
-        let out = tokio::time::timeout(Duration::from_secs(self.shell.timeout_secs), cmd.output())
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("couldn't run {:?}: {e}", self.shell.argv[0]))?;
+        let limit = (MAX_SHELL_OUTPUT + 1) as u64;
+        async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
+            pipe: Option<R>,
+            limit: u64,
+        ) -> Vec<u8> {
+            use tokio::io::AsyncReadExt;
+            let mut buf = Vec::new();
+            if let Some(p) = pipe {
+                let _ = p.take(limit).read_to_end(&mut buf).await;
+            }
+            buf
+        }
+        let (stdout_raw, stderr_raw, status) =
+            tokio::time::timeout(Duration::from_secs(self.shell.timeout_secs), async {
+                let (out_buf, err_buf, status) = tokio::join!(
+                    read_pipe(child.stdout.take(), limit),
+                    read_pipe(child.stderr.take(), limit),
+                    child.wait(),
+                );
+                status.map(|st| (out_buf, err_buf, st))
+            })
             .await
-            .map_err(|_| format!("timed out after {}s", self.shell.timeout_secs))?
+            .map_err(|_| {
+                let _ = child.start_kill();
+                format!("timed out after {}s", self.shell.timeout_secs)
+            })?
             .map_err(|e| format!("couldn't run {:?}: {e}", self.shell.argv[0]))?;
         let cap = |b: &[u8]| {
             let s = String::from_utf8_lossy(&b[..b.len().min(MAX_SHELL_OUTPUT)]).into_owned();
@@ -497,9 +533,9 @@ impl ShellTool {
                 s
             }
         };
-        let (stdout, stderr) = (cap(&out.stdout), cap(&out.stderr));
-        let code = out.status.code();
-        if out.status.success() {
+        let (stdout, stderr) = (cap(&stdout_raw), cap(&stderr_raw));
+        let code = status.code();
+        if status.success() {
             Ok(Value::String(if stderr.trim().is_empty() {
                 stdout
             } else {
@@ -679,6 +715,8 @@ impl Core {
             .specs()
             .iter()
             .any(|s| s.name == name)
+            || name.starts_with("workspace_")
+            || name.starts_with("email_")
         {
             return Err(Error::conflict("a built-in tool already has this name"));
         }
@@ -691,6 +729,9 @@ impl Core {
         let (shared, spec) = match input.kind.as_str() {
             "shell" => {
                 ctx.require_admin()?;
+                if existing.as_ref().is_some_and(|e| e.owner_id.is_some()) {
+                    return Err(Error::invalid("shell tools must be shared"));
+                }
                 if !self.config().allow_commands {
                     return Err(Error::invalid(
                         "running commands is turned off on this server; the operator must start it with --allow-commands",
@@ -795,8 +836,8 @@ impl Core {
                 } else {
                     c.execute(
                         "UPDATE custom_tools SET name = ?2, description = ?3, spec = ?4, secrets_enc = ?5,
-                         secret_keys = ?6, enabled = ?7, updated_at = ?8 WHERE id = ?1",
-                        params![w.id.to_string(), w.name, w.description, spec, w.secrets_enc, keys, w.enabled, now],
+                         secret_keys = ?6, enabled = ?7, updated_at = ?8, kind = ?9 WHERE id = ?1",
+                        params![w.id.to_string(), w.name, w.description, spec, w.secrets_enc, keys, w.enabled, now, w.kind],
                     )?;
                 }
                 Ok(())

@@ -89,12 +89,24 @@ impl Core {
         Ok(())
     }
 
+    /// Refuse history access if the user has a custom host folder configured
+    /// that is no longer permitted (e.g. demoted admin or `--allow-folders` off).
+    async fn ensure_versions_allowed(&self, ctx: &UserCtx) -> Result<()> {
+        if let Some((_, Some(_))) = self.workspace_row(ctx.user_id()).await?
+            && !self.custom_allowed(ctx)
+        {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
     /// Versions, newest first: of one path, or of everything.
     pub async fn workspace_versions(
         &self,
         ctx: &UserCtx,
         path: Option<&str>,
     ) -> Result<Vec<Version>> {
+        self.ensure_versions_allowed(ctx).await?;
         let root = self.workspace_root(ctx).await?;
         let path = match path.map(str::trim).filter(|p| !p.is_empty()) {
             Some(p) => Some(
@@ -166,6 +178,7 @@ impl Core {
         ctx: &UserCtx,
         id: Uuid,
     ) -> Result<(Version, Vec<u8>)> {
+        self.ensure_versions_allowed(ctx).await?;
         let v = self.version_row(ctx, id).await?;
         let data = tokio::fs::read(self.history_dir(ctx.user_id()).join(id.to_string()))
             .await
@@ -190,6 +203,7 @@ impl Core {
 
     /// What restoring a version would do, in words (a diff for text files).
     pub async fn workspace_restore_summary(&self, ctx: &UserCtx, id: Uuid) -> Result<String> {
+        self.ensure_versions_allowed(ctx).await?;
         let (path, current, old) = self.plan_restore(ctx, id).await?;
         let size = human_size(old.len() as u64);
         Ok(match (current, String::from_utf8(old)) {
@@ -208,6 +222,7 @@ impl Core {
 
     /// Put a version back at its path. The file there now (if any) is kept as a version first.
     pub async fn workspace_restore(&self, ctx: &UserCtx, id: Uuid) -> Result<String> {
+        self.ensure_versions_allowed(ctx).await?;
         let (v, data) = self.workspace_version_bytes(ctx, id).await?;
         let root = self.workspace_root(ctx).await?;
         let target = match resolve_existing(&root, &v.path) {

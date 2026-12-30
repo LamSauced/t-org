@@ -16,10 +16,14 @@ use tower_http::trace::TraceLayer;
 pub mod error;
 pub mod extract;
 mod limiter;
+pub mod remote;
 mod routes;
-mod ui;
 
 use limiter::LoginLimiter;
+
+/// Bumped when the API changes incompatibly; the web app compares it with its
+/// own (`ui/src/lib/version.ts`) and asks to update the older side.
+pub const API_VERSION: u32 = 1;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -52,7 +56,7 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .nest("/api", routes::api())
-        .fallback(ui::serve)
+        .fallback(torg_remote::ui::serve)
         .layer(CompressionLayer::new())
         .layer(cors)
         .layer(TraceLayer::new_for_http())
@@ -70,7 +74,9 @@ pub async fn serve(
     let sync = tokio::spawn(core.clone().run_sync_scheduler());
     let memory = tokio::spawn(core.clone().run_memory_indexer());
     let push = tokio::spawn(core.clone().run_push_sender());
-    let app = router(AppState::new(core)).into_make_service_with_connect_info::<SocketAddr>();
+    let state = AppState::new(core.clone());
+    let remote = tokio::spawn(remote::run(core, router(state.clone())));
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let res = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await;
@@ -79,6 +85,7 @@ pub async fn serve(
     sync.abort();
     memory.abort();
     push.abort();
+    remote.abort();
     res
 }
 
@@ -90,6 +97,11 @@ async fn maintenance(core: Core) {
             Ok(0) => {}
             Ok(n) => tracing::info!(n, "purged expired sessions"),
             Err(e) => tracing::warn!(error = %e, "session purge failed"),
+        }
+        match core.purge_expired_email_drafts().await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(n, "purged expired email drafts"),
+            Err(e) => tracing::warn!(error = %e, "email draft purge failed"),
         }
     }
 }

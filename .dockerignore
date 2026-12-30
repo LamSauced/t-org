@@ -2,7 +2,9 @@
 target
 **/node_modules
 ui/dist
+ui/dist-pages
 ui/e2e/out
+**/__pycache__
 bins/t-org-desktop/gen
 data
 *.db

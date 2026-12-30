@@ -22,6 +22,7 @@
 
 <dialog
   bind:this={el}
+  aria-label={title}
   class={[wide && "wide"]}
   onclose={() => (open = false)}
   onclick={(e) => {

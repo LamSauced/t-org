@@ -24,3 +24,5 @@ button { font: inherit; padding: 0.55rem 1rem; border-radius: 8px; border: 1px s
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 button:disabled { opacity: 0.6; cursor: default; }
 footer { margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.4rem; }
+
+.note { padding: 0.6rem 0.75rem; border: 1px solid #2f6fde; border-radius: 8px; margin: 0; }

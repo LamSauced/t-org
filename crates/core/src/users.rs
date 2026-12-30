@@ -191,6 +191,23 @@ impl Core {
             .await
     }
 
+    /// Look up a user id by username (used before creating a session over remote access).
+    pub async fn user_id_for_username(&self, username: &str) -> Result<Option<Uuid>> {
+        let username = username.trim().to_lowercase();
+        self.db()
+            .read(move |c| {
+                let raw: Option<String> = c
+                    .query_row(
+                        "SELECT id FROM users WHERE LOWER(username) = ?1",
+                        [username],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok(raw.and_then(|s| s.parse().ok()))
+            })
+            .await
+    }
+
     pub async fn update_user(&self, _admin: &AdminCtx, id: Uuid, patch: UserPatch) -> Result<User> {
         let display_name = patch
             .display_name
@@ -212,7 +229,8 @@ impl Core {
         };
         let (role, disabled) = (patch.role, patch.disabled);
 
-        self.db()
+        let (user, newly_disabled) = self
+            .db()
             .write(move |c| {
                 let tx = c.transaction()?;
                 let current = get_user_by_id(&tx, id)?;
@@ -238,15 +256,23 @@ impl Core {
                         now
                     ],
                 )?;
+                let newly_disabled = new_disabled && !current.disabled;
                 // Credentials changed or account locked: sign the user out everywhere.
-                if new_hash.is_some() || (new_disabled && !current.disabled) {
+                if new_hash.is_some() || newly_disabled {
                     tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id.to_string()])?;
                 }
                 let user = get_user_by_id(&tx, id)?;
                 tx.commit()?;
-                Ok(user)
+                Ok((user, newly_disabled))
             })
-            .await
+            .await?;
+        if newly_disabled {
+            self.publish(
+                id,
+                crate::reminders::ServerEvent::Changed { what: "devices" },
+            );
+        }
+        Ok(user)
     }
 
     pub async fn delete_user(&self, _admin: &AdminCtx, id: Uuid) -> Result<()> {
@@ -262,7 +288,22 @@ impl Core {
                 tx.commit()?;
                 Ok(())
             })
-            .await
+            .await?;
+        self.publish(
+            id,
+            crate::reminders::ServerEvent::Changed { what: "devices" },
+        );
+        let ws = self.managed_root(id);
+        let hist = self
+            .data_dir()
+            .join("workspace-history")
+            .join(id.to_string());
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(ws);
+            let _ = std::fs::remove_dir_all(hist);
+        })
+        .await;
+        Ok(())
     }
 
     // ----------------------------------------------------------- self-service

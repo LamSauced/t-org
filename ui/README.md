@@ -44,6 +44,9 @@ node e2e/smoke.mjs          # login, streamed chat with a tool call, phone layou
 node e2e/full.mjs           # calendar, tasks, notes, reminders, settings, CalDAV sync, admin invites
 node e2e/tools.mjs          # MCP servers, custom tools, approve/deny in chat (scripted model)
 node e2e/files.mjs          # read an uploaded PDF, working folder: create freely, edit with a diff after approval (live model)
+node e2e/webapp.mjs         # the GitHub Pages build on another origin: scan the QR (fake camera), approve, use, offline, forget (npm run build:pages + dev_relay)
+node e2e/remote.mjs         # remote access in Chromium with direct /api blocked: pair over a relay, app over WebRTC (needs dev_relay)
+node e2e/pairing.mjs        # remote access: pairing dialog, a simulated phone, Allow/Deny, one-time codes, removing
 node e2e/media.mjs          # vision on/off (image vs OCR), spreadsheet, slides, folder files in memory, restore (live vision model)
 node e2e/email.mjs          # email account, draft → approve → send batch with the live model (fake SMTP on :7734)
 node e2e/push.mjs           # web push: subscribe at Google's push service, test push + real reminder arrive (needs internet)

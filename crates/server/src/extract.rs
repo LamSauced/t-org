@@ -12,6 +12,8 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::error::ApiError;
 
+pub use torg_remote::RemoteOrigin;
+
 /// Any authenticated user (`Authorization: Bearer tos_...`).
 pub struct Auth(pub UserCtx);
 
@@ -32,12 +34,17 @@ impl FromRequestParts<AppState> for Auth {
             })
             .map(str::trim)
             .ok_or(ApiError::Unauthenticated)?;
-        state
+        let ctx = state
             .core
             .authenticate(token)
             .await?
-            .map(Auth)
-            .ok_or(ApiError::Unauthenticated)
+            .ok_or(ApiError::Unauthenticated)?;
+        if let Some(o) = parts.extensions.get::<RemoteOrigin>()
+            && o.user_id != ctx.user_id()
+        {
+            return Err(ApiError::Unauthenticated);
+        }
+        Ok(Auth(ctx))
     }
 }
 

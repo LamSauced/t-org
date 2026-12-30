@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "../../lib/api";
   import { fail, session, toast } from "../../lib/state.svelte";
+  import RemoteAccess from "./RemoteAccess.svelte";
   import type { GoogleOAuthSettings, MicrosoftOAuthSettings, NetworkSettings } from "../../lib/types";
 
   let publicUrl = $state("");
@@ -105,6 +106,8 @@
     <div><button class="primary" type="submit">Save</button></div>
   </form>
 {/if}
+
+<RemoteAccess />
 
 {#if !session.oauthSync}
   <div class="card stack">

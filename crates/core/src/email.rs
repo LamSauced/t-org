@@ -782,6 +782,10 @@ impl Core {
             .write(move |c| {
                 let tx = c.transaction()?;
                 tx.execute(
+                    "DELETE FROM email_batches WHERE status = 'draft' AND created_at < ?1",
+                    [now_ms() - DRAFT_TTL_MS],
+                )?;
+                tx.execute(
                     "INSERT INTO email_batches (id, user_id, status, messages, created_at) VALUES (?1, ?2, 'draft', ?3, ?4)",
                     params![id.to_string(), uid.to_string(), json, now_ms()],
                 )?;
@@ -797,6 +801,19 @@ impl Core {
             })
             .await?;
         Ok((id, preview(&account.from_address, &drafts, MAX_MESSAGES)))
+    }
+
+    /// Delete expired email drafts (and their cascaded attachment BLOBs).
+    pub async fn purge_expired_email_drafts(&self) -> Result<usize> {
+        let cutoff = now_ms() - DRAFT_TTL_MS;
+        self.db()
+            .write(move |c| {
+                Ok(c.execute(
+                    "DELETE FROM email_batches WHERE status = 'draft' AND created_at < ?1",
+                    [cutoff],
+                )?)
+            })
+            .await
     }
 
     pub async fn list_email_batches(&self, ctx: &UserCtx) -> Result<Vec<EmailBatch>> {

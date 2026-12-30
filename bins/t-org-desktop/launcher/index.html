@@ -24,6 +24,14 @@
         <label class="check"><input type="checkbox" id="commands" /> Allow tools that run programs on this computer (advanced)</label>
         <button class="primary" type="submit">Use this computer</button>
       </form>
+      <form id="pair-form" class="card">
+        <h3>Pair with your t-org, from anywhere</h3>
+        <p class="muted">For a t-org at home or elsewhere that has remote access on. On a device signed in to it, open Settings → Devices → Pair a device, and paste the link here. No router setup needed.</p>
+        <label>Pairing link <input id="pair-link" placeholder="https://…#pair=…" autocapitalize="none" spellcheck="false" required /></label>
+        <label>Name for this device <input id="device-name" maxlength="60" /></label>
+        <p id="pair-waiting" class="note" role="status" hidden>Almost there: allow this device on a device that's signed in to t-org (it shows a notice).</p>
+        <button class="primary" type="submit">Pair</button>
+      </form>
       <form id="remote-form" class="card">
         <h3>Connect to a t-org server</h3>
         <p class="muted">For example one running on a home server or another computer.</p>

@@ -485,6 +485,9 @@ impl Core {
             None if shared => None,
             None => Some(ctx.user_id()),
         };
+        if input.transport == "stdio" && owner.is_some() {
+            return Err(Error::invalid("command MCP servers must be server-wide"));
+        }
         let (url, command, args) = if input.transport == "http" {
             let raw = input.url.as_deref().map(str::trim).unwrap_or_default();
             let url = reqwest::Url::parse(raw)
@@ -596,7 +599,8 @@ impl Core {
 
         let r = row.clone();
         let is_new = existing.is_none();
-        self.db()
+        let write_res = self
+            .db()
             .write(move |c| {
                 let args = serde_json::to_string(&r.args).expect("strings serialize");
                 let keys = serde_json::to_string(&r.secret_keys).expect("strings serialize");
@@ -614,7 +618,11 @@ impl Core {
                 }
                 Ok(())
             })
-            .await?;
+            .await;
+        if let Err(e) = write_res {
+            self.mcp().drop_conn(row.id).await;
+            return Err(e);
+        }
         Ok(self.mcp_view(ctx, &row, status))
     }
 
@@ -696,9 +704,13 @@ async fn connect_http(
         .connect_timeout(Duration::from_secs(15))
         .user_agent(concat!("t-org/", env!("CARGO_PKG_VERSION")))
         .default_headers(headers);
-    let client = torg_net::configure(builder, access, 5)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = if secrets.headers.is_empty() {
+        torg_net::configure(builder, access, 5)
+    } else {
+        torg_net::configure_same_origin(builder, access, 5)
+    }
+    .build()
+    .map_err(|e| e.to_string())?;
     let transport = StreamableHttpClientTransport::with_client(
         client,
         StreamableHttpClientTransportConfig::with_uri(url),

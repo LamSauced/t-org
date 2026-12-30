@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, deviceName } from "../lib/api";
-  import { fail, navigate, router, signedIn } from "../lib/state.svelte";
+  import { forgetServer, remote } from "../lib/remoteState.svelte";
+  import { navigate, router, signedIn } from "../lib/state.svelte";
   import type { Health } from "../lib/types";
 
   let health: Health | null = $state(null);
@@ -13,9 +14,20 @@
 
   const invite = $derived(router.route.path === "/register" ? (router.route.params.get("invite") ?? "") : "");
 
-  $effect(() => {
+  function checkHealth() {
+    healthError = false;
     api.health().then((h) => (health = h)).catch(() => (healthError = true));
+  }
+
+  $effect(() => {
+    checkHealth();
   });
+
+  function forget() {
+    if (!confirm(`Forget ${remote.name || "this server"} on this device? You'll need to pair it again to connect.`)) return;
+    forgetServer();
+    navigate("/connect");
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -40,6 +52,10 @@
     <div class="brand"><span class="logo" aria-hidden="true"></span>t-org</div>
     {#if healthError}
       <p class="danger-text">Can't reach the t-org server.</p>
+      <div class="row wrap">
+        <button type="button" class="primary" onclick={checkHealth}>Try again</button>
+        {#if remote.paired}<button type="button" class="ghost" onclick={forget}>Forget this server</button>{/if}
+      </div>
     {:else if health?.setup_required && !invite}
       <h1>Welcome</h1>
       <p>This server has no accounts yet. Create the first admin on the server machine:</p>
@@ -59,6 +75,9 @@
       <button class="primary" type="submit" disabled={busy}>{busy ? "…" : invite ? "Create account" : "Sign in"}</button>
       {#if invite}
         <button type="button" class="ghost small" onclick={() => navigate("/")}>I already have an account</button>
+      {/if}
+      {#if remote.paired}
+        <button type="button" class="ghost small" onclick={forget}>Forget this server</button>
       {/if}
     {/if}
   </form>

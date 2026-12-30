@@ -363,6 +363,22 @@ fn replace_group(
 
 // --------------------------------------------------------------- service
 
+struct SyncGuard<'a> {
+    core: &'a Core,
+    link: Uuid,
+}
+
+impl Drop for SyncGuard<'_> {
+    fn drop(&mut self) {
+        self.core
+            .inner
+            .syncing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.link);
+    }
+}
+
 /// Shown while Google/Microsoft sign-in is turned off.
 pub const OAUTH_WIP: &str = "Google and Microsoft calendar sync is a work in progress and isn't available yet; \
      use a CalDAV account for now";
@@ -400,12 +416,36 @@ impl Core {
         let mut tokens: oauth::Tokens = serde_json::from_str(secret.as_deref().unwrap_or(""))
             .map_err(|_| SyncError::Remote(caldav::Error::Unauthorized))?;
         if force_refresh || tokens.expires_within(120) {
-            let provider = match a.kind.as_str() {
-                "google" => self.google_config().await?.provider,
-                _ => self.microsoft_config().await?.provider,
+            let lock = self
+                .inner
+                .oauth_refresh
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(a.id)
+                .or_default()
+                .clone();
+            let _refresh_guard = lock.lock().await;
+            // Re-read after acquiring the per-account lock in case another task just refreshed.
+            let latest_id = a.id;
+            let latest_row = self.db().read(move |c| account_row(c, latest_id)).await?;
+            let latest_secret = match &latest_row.secret_enc {
+                Some(enc) => Some(
+                    self.secrets()
+                        .decrypt_str(&secret_context(latest_id), enc)?
+                        .to_string(),
+                ),
+                None => None,
             };
-            tokens = provider.refresh(&tokens).await.map_err(map_oauth)?;
-            self.save_tokens(a.id, &tokens).await?;
+            tokens = serde_json::from_str(latest_secret.as_deref().unwrap_or(""))
+                .map_err(|_| SyncError::Remote(caldav::Error::Unauthorized))?;
+            if force_refresh || tokens.expires_within(120) {
+                let provider = match a.kind.as_str() {
+                    "google" => self.google_config().await?.provider,
+                    _ => self.microsoft_config().await?.provider,
+                };
+                tokens = provider.refresh(&tokens).await.map_err(map_oauth)?;
+                self.save_tokens(a.id, &tokens).await?;
+            }
         }
         if a.kind == "google" {
             Client::new(&a.base_url, Credentials::Bearer(tokens.access_token))
@@ -544,7 +584,12 @@ impl Core {
             .transpose()?;
         self.db()
             .write(move |c| {
-                owned_account(c, user, id)?;
+                let acct = owned_account(c, user, id)?;
+                if acct.kind != "caldav" && (patch.username.is_some() || secret.is_some()) {
+                    return Err(Error::invalid(
+                        "credentials for OAuth accounts are managed by signing in again",
+                    ));
+                }
                 if let Some(n) = patch.name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) {
                     c.execute("UPDATE sync_accounts SET name = ?2 WHERE id = ?1", params![id.to_string(), n])?;
                 }
@@ -755,7 +800,7 @@ impl Core {
                 });
                 continue;
             };
-            if !self.begin_sync(link.id) {
+            let Some(_sync_guard) = self.acquire_sync(link.id) else {
                 reports.push(LinkReport {
                     link_id: link.id,
                     calendar_id: link.calendar_id,
@@ -763,11 +808,11 @@ impl Core {
                     ..Default::default()
                 });
                 continue;
-            }
+            };
             let mut result = self.sync_link(c, row.user_id, &link).await;
-            // Google: an access token can be revoked or expire early; refresh once and retry.
+            // OAuth access tokens can be revoked or expire early; refresh once and retry.
             if matches!(result, Err(SyncError::Remote(caldav::Error::Unauthorized)))
-                && row.kind == "google"
+                && matches!(row.kind.as_str(), "google" | "microsoft")
                 && !refreshed
             {
                 refreshed = true;
@@ -779,7 +824,7 @@ impl Core {
                     Err(e) => result = Err(e),
                 }
             }
-            self.end_sync(link.id);
+            drop(_sync_guard);
             let (report, err) = match result {
                 Ok(r) => (r, None),
                 Err(e) => {
@@ -832,20 +877,13 @@ impl Core {
         Ok(reports)
     }
 
-    fn begin_sync(&self, link: Uuid) -> bool {
+    fn acquire_sync(&self, link: Uuid) -> Option<SyncGuard<'_>> {
         self.inner
             .syncing
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(link)
-    }
-
-    fn end_sync(&self, link: Uuid) {
-        self.inner
-            .syncing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&link);
+            .then_some(SyncGuard { core: self, link })
     }
 
     async fn sync_link(
@@ -893,7 +931,23 @@ impl Core {
         report.skipped.extend(skipped);
         for f in fetched {
             let uid = f.items[0].1.uid.clone();
-            let (href, etag, items) = (f.href, f.etag, f.items);
+            let (href, etag, mut items) = (f.href, f.etag, f.items);
+            let mut bad = None;
+            for (kind, data) in &mut items {
+                if data.summary.trim().is_empty() {
+                    data.summary = "(untitled)".into();
+                }
+                data.alarms.truncate(8);
+                data.alarms.retain(|a| a.validate().is_ok());
+                if let Err(e) = crate::calendar::validate_item(*kind, data) {
+                    bad = Some(format!("{} {}: {e}", kind.as_str(), data.uid));
+                    break;
+                }
+            }
+            if let Some(reason) = bad {
+                report.skipped.push(reason);
+                continue;
+            }
             let conflict = self
                 .db()
                 .write(move |c| {

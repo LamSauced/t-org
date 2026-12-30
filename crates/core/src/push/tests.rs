@@ -269,3 +269,33 @@ async fn approvals_and_reminders_become_notifications() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn push_subject_uses_remote_web_app_when_public_url_unset() {
+    let core = testutil::core().await;
+    assert_eq!(core.push_subject().await, "mailto:admin@t-org.invalid");
+    core.set_remote_settings(
+        &crate::AdminCtx::local_operator(),
+        crate::remote::RemoteSettingsInput {
+            enabled: Some(true),
+            web_app_url: Some("https://example.github.io/t-org/".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        core.push_subject().await,
+        "https://example.github.io/t-org/"
+    );
+    // An explicit HTTPS public_url takes precedence.
+    core.set_server_settings(
+        &crate::AdminCtx::local_operator(),
+        crate::server_settings::ServerSettings {
+            public_url: Some("https://org.example.com".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(core.push_subject().await, "https://org.example.com");
+}

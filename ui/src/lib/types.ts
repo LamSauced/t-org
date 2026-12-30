@@ -34,6 +34,8 @@ export interface SessionInfo {
 export interface Health {
   status: string;
   version: string;
+  /** API compatibility version (missing on servers before it existed). */
+  api?: number;
   setup_required: boolean;
   /** Google/Microsoft calendar sign-in enabled (work in progress). */
   oauth_sync: boolean;
@@ -513,5 +515,49 @@ export interface MicrosoftOAuthSettings extends GoogleOAuthSettings {
 
 export type ServerEvent =
   | { type: "reminder"; item_id: string; kind: "event" | "task"; summary: string; location?: string; occurrence: string; at: string }
-  | { type: "changed"; what: "calendar" | "tasks" | "notes" }
+  | { type: "changed"; what: "calendar" | "tasks" | "notes" | "devices" | "workspace" }
+  | { type: "pairing_request"; request_id: string; device_name: string }
   | { type: "resync" };
+
+export interface RemoteStatus {
+  relays_connected: string[];
+  sessions: number;
+  public_address: string | null;
+}
+
+export interface RemoteSettings {
+  enabled: boolean;
+  confirm_pairing: boolean;
+  relays: string[];
+  web_app_url: string;
+  name: string;
+  turn_url: string | null;
+  turn_username: string | null;
+  has_turn_credential: boolean;
+  server_key: string;
+  status: RemoteStatus;
+}
+
+export interface PairingInvite {
+  id: string;
+  code: string;
+  link: string;
+  payload: string;
+  expires_at: string;
+  qr_svg: string;
+  needs_confirmation: boolean;
+}
+
+export interface PendingPairing {
+  id: string;
+  device_name: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface RemoteDevice {
+  id: string;
+  name: string;
+  created_at: string;
+  last_seen_at: string | null;
+}

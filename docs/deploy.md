@@ -123,6 +123,8 @@ Command-line flags, environment variables, or a TOML file (`--config`, default
 | Models directory | `--models-dir` / `T_ORG_MODELS_DIR` | `models_dir` | `<data dir>/models` |
 | Commands (stdio MCP servers, shell tools) | `--allow-commands` / `T_ORG_ALLOW_COMMANDS` | `allow_commands` | off |
 | Admins choose a working folder on this machine | `--allow-folders` / `T_ORG_ALLOW_FOLDERS` | `allow_folders` | off |
+| Remote access (paired devices from anywhere) | `t-org-server config remote --state on` | Admin → Server | off ([remote.md](remote.md)) |
+| STUN servers for remote access | `T_ORG_STUN_SERVERS` (comma-separated, empty = none) | | Google, Cloudflare |
 | Google/Microsoft sync (work in progress) | `--experimental-oauth-sync` / `T_ORG_EXPERIMENTAL_OAUTH_SYNC` | `experimental_oauth_sync` | off |
 | Session lifetime (days, sliding) | | `session_ttl_days` | 90 |
 | Invite validity (hours) | | `invite_ttl_hours` | 168 |

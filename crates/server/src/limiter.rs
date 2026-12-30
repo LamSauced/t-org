@@ -10,6 +10,8 @@ pub struct LoginLimiter {
     entries: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
+const MAX_ENTRIES: usize = 10_000;
+
 impl LoginLimiter {
     pub fn new(max_failures: u32, window: Duration) -> Self {
         Self {
@@ -27,9 +29,17 @@ impl LoginLimiter {
 
     pub fn record_failure(&self, key: &str) {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() > 10_000 {
+        if map.len() >= MAX_ENTRIES && !map.contains_key(key) {
             let window = self.window;
             map.retain(|_, (_, since)| since.elapsed() < window);
+            if map.len() >= MAX_ENTRIES
+                && let Some(oldest) = map
+                    .iter()
+                    .min_by_key(|(_, (_, since))| *since)
+                    .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
         }
         let entry = map.entry(key.to_owned()).or_insert((0, Instant::now()));
         if entry.1.elapsed() >= self.window {
@@ -43,5 +53,19 @@ impl LoginLimiter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entries_are_bounded() {
+        let l = LoginLimiter::new(5, Duration::from_secs(60));
+        for i in 0..(MAX_ENTRIES + 500) {
+            l.record_failure(&format!("user-{i}"));
+        }
+        assert!(l.entries.lock().unwrap().len() <= MAX_ENTRIES);
     }
 }

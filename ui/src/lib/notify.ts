@@ -8,8 +8,13 @@ function bridge(): TauriBridge | null {
   return t && typeof t.invoke === "function" ? t : null;
 }
 
-/** Running inside the t-org desktop app. */
+/** Running inside the t-org desktop or Android app. */
 export const inDesktopApp = (): boolean => bridge() !== null;
+
+/** Navigate back to the bundled app launcher (switch or unpair server). */
+export async function switchServer(): Promise<void> {
+  await bridge()?.invoke("switch_server").catch(() => {});
+}
 
 /** Whether notifications can be shown without asking first. */
 export function canNotify(): boolean {

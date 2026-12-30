@@ -1,8 +1,17 @@
 <script lang="ts">
   import { api } from "../../lib/api";
+  import { inDesktopApp, switchServer } from "../../lib/notify";
   import { fail } from "../../lib/state.svelte";
   import { fmtRelative } from "../../lib/time";
   import type { SessionInfo } from "../../lib/types";
+  import PairedDevices from "./PairedDevices.svelte";
+  import { forgetServer, remote } from "../../lib/remoteState.svelte";
+
+  function forget() {
+    if (!confirm(`Forget ${remote.name} on this device? You'll need to pair it again to connect.`)) return;
+    forgetServer();
+    location.reload();
+  }
 
   let sessions: SessionInfo[] = $state([]);
 
@@ -27,6 +36,28 @@
     }
   }
 </script>
+
+{#if inDesktopApp()}
+  <div class="card stack">
+    <h2>Server connection</h2>
+    <p class="small muted">Switch to a different t-org server or pair with another one.</p>
+    <div><button class="small" onclick={switchServer}>Switch server…</button></div>
+  </div>
+{/if}
+
+{#if remote.paired}
+  <div class="card stack">
+    <h2>This device</h2>
+    <p class="small">
+      Connects to <strong>{remote.name}</strong> remotely, end-to-end encrypted{remote.state === "connected"
+        ? `, ${remote.path === "relayed" ? "through a relay" : "directly"}`
+        : ""}.
+    </p>
+    <div><button class="small danger" onclick={forget}>Forget this server</button></div>
+  </div>
+{/if}
+
+<PairedDevices />
 
 <div class="card">
   <h2>Signed-in devices</h2>

@@ -241,7 +241,7 @@ pub(crate) fn event_length(d: &ItemData, tz: &TimeZone) -> IcalDuration {
 }
 
 /// Validate an item's internal consistency.
-fn validate_item(kind: ItemKind, d: &ItemData) -> Result<()> {
+pub(crate) fn validate_item(kind: ItemKind, d: &ItemData) -> Result<()> {
     if d.summary.trim().is_empty() {
         return Err(Error::invalid("a title (summary) is required"));
     }
@@ -1141,7 +1141,7 @@ impl Core {
             .db()
             .read(move |c| {
                 let mut stmt = c.prepare(&format!(
-                    "SELECT {ITEM_COLS} FROM cal_items WHERE calendar_id = ?1 AND json_extract(data, '$.uid') = ?2
+                    "SELECT {ITEM_COLS} FROM cal_items WHERE calendar_id = ?1 AND uid = ?2
                      ORDER BY recurrence_id IS NOT NULL, rowid"
                 ))?;
                 let rows = stmt.query_map(params![cal.to_string(), uid_s], item_from_row)?;

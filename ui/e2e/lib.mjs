@@ -11,8 +11,9 @@ export async function launch() {
 }
 
 /** A page that records console errors, page errors and failed requests. */
-export async function newPage(browser, { mobile = false, tz = "America/Los_Angeles" } = {}) {
+export async function newPage(browser, { mobile = false, tz = "America/Los_Angeles", bypassCSP = false } = {}) {
   const ctx = await browser.newContext({
+    bypassCSP,
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 820 },
     deviceScaleFactor: mobile ? 2 : 1,
     isMobile: mobile,

@@ -19,6 +19,7 @@ mod ocr;
 pub mod profiles;
 pub mod push;
 pub mod reminders;
+pub mod remote;
 pub mod server_settings;
 pub mod sessions;
 pub mod settings;
@@ -86,12 +87,17 @@ struct CoreInner {
     bus: reminders::Bus,
     /// Sync links currently being synced (prevents overlapping runs).
     syncing: std::sync::Mutex<std::collections::HashSet<uuid::Uuid>>,
+    /// Per-account lock serializing OAuth token refreshes (e.g. Microsoft rotates refresh tokens).
+    oauth_refresh:
+        std::sync::Mutex<std::collections::HashMap<uuid::Uuid, Arc<tokio::sync::Mutex<()>>>>,
     /// Connections to MCP servers.
     mcp: mcp::McpManager,
     /// Memory indexer state.
     memory: memory::State,
     /// OCR engine (loaded on first use).
     ocr: ocr::OcrState,
+    /// Remote access: settings changes and live status.
+    remote: remote::RemoteState,
     models_dir: std::path::PathBuf,
     data_dir: std::path::PathBuf,
     /// OAuth sign-ins in progress, by `state`.
@@ -128,10 +134,12 @@ impl Core {
                 turns: Default::default(),
                 bus: reminders::new_bus(),
                 syncing: Default::default(),
+                oauth_refresh: Default::default(),
                 oauth_pending: Default::default(),
                 mcp: Default::default(),
                 memory: Default::default(),
                 ocr: Default::default(),
+                remote: Default::default(),
                 models_dir,
                 data_dir,
                 #[cfg(test)]

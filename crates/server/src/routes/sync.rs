@@ -190,6 +190,7 @@ pub struct CallbackQuery {
 /// single-use `state` identifies the user. The page never echoes input.
 pub async fn oauth_callback(
     State(s): State<AppState>,
+    remote: Option<axum::Extension<crate::extract::RemoteOrigin>>,
     axum::extract::Query(q): axum::extract::Query<CallbackQuery>,
 ) -> impl IntoResponse {
     let page = |status: StatusCode, title: &str, text: &str| {
@@ -208,6 +209,13 @@ pub async fn oauth_callback(
             html,
         )
     };
+    if remote.is_some() {
+        return page(
+            StatusCode::FORBIDDEN,
+            "Not allowed",
+            "OAuth callbacks aren't available over remote access.",
+        );
+    }
     if q.error.is_some() {
         return page(
             StatusCode::BAD_REQUEST,

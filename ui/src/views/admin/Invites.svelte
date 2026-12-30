@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from "../../components/Icon.svelte";
   import { api } from "../../lib/api";
+  import { remote } from "../../lib/remoteState.svelte";
   import { fail, toast } from "../../lib/state.svelte";
   import { fmtRelative } from "../../lib/time";
   import type { Invite, Role } from "../../lib/types";
@@ -9,11 +10,15 @@
   let role: Role = $state("user");
   let note = $state("");
   let hours = $state(168);
+  let publicUrl = $state("");
   let created: string | null = $state(null);
+  let createdIsLink = $state(true);
 
   async function load() {
     try {
-      invites = await api.invites();
+      const [list, srv] = await Promise.all([api.invites(), api.serverSettings().catch(() => ({ public_url: null }))]);
+      invites = list;
+      publicUrl = srv.public_url ?? "";
     } catch (e) {
       fail(e);
     }
@@ -22,11 +27,26 @@
     load();
   });
 
+  function isLocalOrigin(origin: string): boolean {
+    return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(origin);
+  }
+
   async function create(e: SubmitEvent) {
     e.preventDefault();
     try {
       const r = await api.createInvite({ role, note: note || undefined, valid_hours: hours });
-      created = `${location.origin}/#/register?invite=${encodeURIComponent(r.code)}`;
+      const base = publicUrl.trim().replace(/\/+$/, "");
+      if (base) {
+        created = `${base}/#/register?invite=${encodeURIComponent(r.code)}`;
+        createdIsLink = true;
+      } else if (!remote.paired && !isLocalOrigin(location.origin)) {
+        const path = location.pathname.replace(/\/+$/, "");
+        created = `${location.origin}${path}/#/register?invite=${encodeURIComponent(r.code)}`;
+        createdIsLink = true;
+      } else {
+        created = r.code;
+        createdIsLink = false;
+      }
       note = "";
       await load();
     } catch (err) {
@@ -73,8 +93,13 @@
   <div><button class="primary" type="submit">Create invite link</button></div>
   {#if created}
     <div class="created">
-      <p class="small">Send this link. It works once and is shown only now:</p>
-      <div class="row"><input readonly value={created} aria-label="Invite link" onfocus={(e) => e.currentTarget.select()} /><button type="button" onclick={copy}>Copy</button></div>
+      {#if createdIsLink}
+        <p class="small">Send this link. It works once and is shown only now:</p>
+        <div class="row"><input readonly value={created} aria-label="Invite link" onfocus={(e) => e.currentTarget.select()} /><button type="button" onclick={copy}>Copy</button></div>
+      {:else}
+        <p class="small">Invite code (works once, shown only now). Set <strong>Public URL</strong> under Admin → Server to get a shareable link:</p>
+        <div class="row"><input readonly value={created} aria-label="Invite code" onfocus={(e) => e.currentTarget.select()} /><button type="button" onclick={copy}>Copy</button></div>
+      {/if}
     </div>
   {/if}
 </form>

@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0011_files.sql"),
     include_str!("migrations/0012_workspace.sql"),
     include_str!("migrations/0013_vision_versions.sql"),
+    include_str!("migrations/0014_remote.sql"),
 ];
 
 pub(super) fn run(conn: &mut Connection) -> Result<()> {
