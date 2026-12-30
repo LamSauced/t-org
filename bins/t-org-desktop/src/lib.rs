@@ -123,12 +123,14 @@ async fn get_state(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Laun
         Some(h) => h.needs_admin().await?,
         None => false,
     };
+    let config = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let paired_name = config.paired.as_ref().map(|p| p.name.clone());
     Ok(LauncherState {
-        config: state
-            .config
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
+        config,
         host_url: host.as_ref().map(|h| h.url().to_owned()),
         needs_admin,
         autostart: autostart_enabled(&app),
@@ -136,13 +138,7 @@ async fn get_state(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Laun
             .map(|d| d.display().to_string())
             .unwrap_or_default(),
         mobile: cfg!(mobile),
-        paired_name: state
-            .config
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .paired
-            .as_ref()
-            .map(|p| p.name.clone()),
+        paired_name,
         device_name: default_device_name(),
     })
 }

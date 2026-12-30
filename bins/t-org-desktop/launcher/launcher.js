@@ -141,4 +141,7 @@ $("autostart").addEventListener("change", async (ev) => {
   }
 });
 
-start().catch((e) => error(String(e)));
+start().catch((e) => {
+  status("");
+  error(String(e));
+});
