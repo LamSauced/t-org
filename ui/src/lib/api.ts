@@ -52,8 +52,8 @@ export async function raw(method: Method, path: string, body?: unknown, init: Re
   let resp: Response;
   try {
     resp = await apiFetch(path, { ...init, method, headers, body: payload });
-  } catch {
-    throw new ApiError(0, "network", "Can't reach the server. Check your connection.");
+  } catch (e) {
+    throw new ApiError(0, "network", e instanceof Error && e.message ? e.message : "Can't reach the server. Check your connection.");
   }
   if (!resp.ok) {
     let code = "error";

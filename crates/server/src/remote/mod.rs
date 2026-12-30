@@ -117,7 +117,15 @@ async fn run_enabled(
         ice.push(json!({ "urls": stun.iter().map(|s| format!("stun:{s}")).collect::<Vec<_>>() }));
     }
     if let Some((url, user, cred)) = &cfg.turn {
-        ice.push(json!({ "urls": url, "username": user, "credential": cred }));
+        let mut entry = serde_json::Map::new();
+        entry.insert("urls".into(), json!(url));
+        if let Some(u) = user {
+            entry.insert("username".into(), json!(u));
+        }
+        if let Some(c) = cred {
+            entry.insert("credential".into(), json!(c));
+        }
+        ice.push(Value::Object(entry));
     }
     let host = Arc::new(Host {
         core: core.clone(),
@@ -276,10 +284,13 @@ impl Host {
                         sid,
                         sdp: answer,
                     },
-                    Err(e) => FromServer::Error {
-                        re,
-                        message: e.to_string(),
-                    },
+                    Err(e) => {
+                        tracing::warn!(error = %e, "remote offer failed");
+                        FromServer::Error {
+                            re,
+                            message: e.to_string(),
+                        }
+                    }
                 };
                 self.reply(&ev, &shared, &msg);
             }

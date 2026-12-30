@@ -39,6 +39,7 @@ export class RemoteClient {
   state: RemoteState = "idle";
   /** "direct" or "relayed" once connected. */
   path: string | null = null;
+  lastError = "";
   onState: (s: RemoteState) => void = () => {};
   onConfig: (u: { relays: string[]; name: string }) => void = () => {};
   private signaler: Signaler;
@@ -65,6 +66,7 @@ export class RemoteClient {
   }
 
   private async doConnect() {
+    this.lastError = "";
     this.set("connecting");
     let pc: RTCPeerConnection | null = null;
     try {
@@ -93,14 +95,36 @@ export class RemoteClient {
       const a = await this.signaler.ask({ t: "offer", sid, sdp: pc.localDescription!.toJSON() }, 20000);
       if (a.t === "error") throw new Error(a.message);
       if (a.t !== "answer") throw new Error("unexpected reply");
-      await pc.setRemoteDescription(a.sdp);
-      await new Promise<void>((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error("Couldn't connect to the server (no direct path; a TURN relay may be needed).")), 20000);
-        dc.onopen = () => {
+      // Attach open/failure handlers before setRemoteDescription so a fast LAN open can't be missed.
+      const opened = new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const finish = (err?: Error) => {
+          if (settled) return;
+          settled = true;
           clearTimeout(t);
-          resolve();
+          if (err) reject(err);
+          else resolve();
         };
+        const t = setTimeout(
+          () => finish(new Error("Couldn't connect to the server (no direct path; check firewall/LAN or add a TURN relay).")),
+          20000,
+        );
+        dc.onopen = () => finish();
+        dc.onerror = () => finish(new Error("Couldn't open the encrypted channel to the server."));
+        peer.onconnectionstatechange = () => {
+          if (peer.connectionState === "failed" || peer.connectionState === "closed") {
+            finish(new Error("WebRTC connection failed (no direct path; check firewall/LAN or add a TURN relay)."));
+          }
+        };
+        peer.oniceconnectionstatechange = () => {
+          if (peer.iceConnectionState === "failed") {
+            finish(new Error("ICE connection failed (no direct path; check firewall/LAN or add a TURN relay)."));
+          }
+        };
+        if (dc.readyState === "open") finish();
       });
+      await pc.setRemoteDescription(a.sdp);
+      await opened;
       dc.onmessage = (m) => this.onFrame(new Uint8Array(m.data as ArrayBuffer));
       const lost = () => this.lost();
       dc.onclose = lost;
@@ -110,11 +134,14 @@ export class RemoteClient {
       this.pc = pc;
       this.dc = dc;
       this.path = await this.connectionPath(pc);
+      this.lastError = "";
       this.set("connected");
     } catch (e) {
       if (pc && this.pc !== pc) pc.close();
+      const err = e instanceof Error ? e : new Error(String(e));
+      this.lastError = err.message;
       this.set("failed");
-      throw e instanceof Error ? e : new Error(String(e));
+      throw err;
     }
   }
 

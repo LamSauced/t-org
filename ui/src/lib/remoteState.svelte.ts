@@ -28,6 +28,7 @@ export function watchRemote(): void {
   c.onState = (s) => {
     remote.state = s;
     remote.path = c.path;
+    remote.error = c.lastError;
   };
   remote.state = c.state;
 }

@@ -5,7 +5,7 @@
   import type { Health } from "../lib/types";
 
   let health: Health | null = $state(null);
-  let healthError = $state(false);
+  let healthError = $state("");
   let username = $state("");
   let password = $state("");
   let displayName = $state("");
@@ -15,8 +15,11 @@
   const invite = $derived(router.route.path === "/register" ? (router.route.params.get("invite") ?? "") : "");
 
   function checkHealth() {
-    healthError = false;
-    api.health().then((h) => (health = h)).catch(() => (healthError = true));
+    healthError = "";
+    api
+      .health()
+      .then((h) => (health = h))
+      .catch((e) => (healthError = e instanceof Error && e.message ? e.message : "Can't reach the t-org server."));
   }
 
   $effect(() => {
@@ -51,7 +54,7 @@
   <form class="card" onsubmit={submit}>
     <div class="brand"><span class="logo" aria-hidden="true"></span>t-org</div>
     {#if healthError}
-      <p class="danger-text">Can't reach the t-org server.</p>
+      <p class="danger-text">{healthError}</p>
       <div class="row wrap">
         <button type="button" class="primary" onclick={checkHealth}>Try again</button>
         {#if remote.paired}<button type="button" class="ghost" onclick={forget}>Forget this server</button>{/if}
