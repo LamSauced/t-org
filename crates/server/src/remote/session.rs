@@ -368,7 +368,12 @@ async fn prepare_offer_sdp(sdp: &str, local_ip: Option<IpAddr>) -> (String, usiz
         let deadline = tokio::time::Instant::now() + MDNS_TIMEOUT;
         let (tx, mut rx) = mpsc::channel::<(String, Ipv4Addr)>(hosts.len() * 2 + 2);
         let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(mdns_query_hosts(hosts.clone(), local_ip, deadline, tx.clone()));
+        tasks.spawn(mdns_query_hosts(
+            hosts.clone(),
+            local_ip,
+            deadline,
+            tx.clone(),
+        ));
         for host in hosts {
             let tx = tx.clone();
             tasks.spawn(async move {
@@ -422,7 +427,11 @@ fn build_mdns_query(host: &str, unicast_response: bool) -> Option<Vec<u8>> {
     }
     buf.push(0); // root label
     buf.extend_from_slice(&1u16.to_be_bytes()); // QTYPE = A
-    let qclass = if unicast_response { 0x8001u16 } else { 0x0001u16 };
+    let qclass = if unicast_response {
+        0x8001u16
+    } else {
+        0x0001u16
+    };
     buf.extend_from_slice(&qclass.to_be_bytes()); // QCLASS = IN (| QU when unicast)
     Some(buf)
 }
@@ -526,10 +535,7 @@ fn parse_mdns_a_records(pkt: &[u8], targets: &[String]) -> Vec<(String, Ipv4Addr
         off += rdlen;
         if rtype == 1 && rdlen == 4 {
             let ip = Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3]);
-            if !ip.is_loopback()
-                && !ip.is_unspecified()
-                && targets.iter().any(|t| t == &name)
-            {
+            if !ip.is_loopback() && !ip.is_unspecified() && targets.iter().any(|t| t == &name) {
                 out.push((name, ip));
             }
         }

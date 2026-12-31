@@ -956,7 +956,10 @@ impl Tool for McpTool {
         let summary = if args_summary.is_empty() {
             format!("{} · {}", self.server_name, self.remote_name)
         } else {
-            format!("{} · {}({args_summary})", self.server_name, self.remote_name)
+            format!(
+                "{} · {}({args_summary})",
+                self.server_name, self.remote_name
+            )
         };
         Box::pin(async move { Some(summary) })
     }

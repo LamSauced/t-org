@@ -665,7 +665,9 @@ mod tests {
             Some(true)
         );
         assert_eq!(
-            detect_vision(&serde_json::json!({ "architecture": { "input_modalities": ["text", "IMAGE"] } })),
+            detect_vision(
+                &serde_json::json!({ "architecture": { "input_modalities": ["text", "IMAGE"] } })
+            ),
             Some(true)
         );
         assert_eq!(

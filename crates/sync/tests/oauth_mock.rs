@@ -61,7 +61,10 @@ async fn code_exchange_refresh_and_revocation() {
     let cals = client.calendars().await.unwrap();
     assert_eq!(cals.len(), 3);
     assert!(cals.iter().any(|c| c.primary && c.is_writable()));
-    assert!(cals.iter().any(|c| c.display_name() == "Holidays" && !c.is_writable()));
+    assert!(
+        cals.iter()
+            .any(|c| c.display_name() == "Holidays" && !c.is_writable())
+    );
 
     // Refresh keeps the refresh token (Google doesn't rotate it).
     let refreshed = p.refresh(&tokens).await.unwrap();
@@ -82,5 +85,8 @@ async fn code_exchange_refresh_and_revocation() {
         Err(Error::InvalidGrant)
     ));
     let client = GoogleClient::new(&m.api_url(), refreshed.access_token).unwrap();
-    assert!(matches!(client.calendars().await, Err(ApiError::Unauthorized)));
+    assert!(matches!(
+        client.calendars().await,
+        Err(ApiError::Unauthorized)
+    ));
 }

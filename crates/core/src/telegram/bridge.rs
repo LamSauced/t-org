@@ -222,7 +222,11 @@ struct TgCallbackQuery {
 fn user_label(msg: &TgMessage) -> (Option<String>, String) {
     let (username, first, last) = match &msg.from {
         Some(u) => (&u.username, &u.first_name, &u.last_name),
-        None => (&msg.chat.username, &msg.chat.first_name, &msg.chat.last_name),
+        None => (
+            &msg.chat.username,
+            &msg.chat.first_name,
+            &msg.chat.last_name,
+        ),
     };
     let mut name = String::new();
     if let Some(f) = first {
@@ -973,10 +977,10 @@ async fn run_chat_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AdminCtx;
     use crate::agent::tests::{answer, call_named, setup};
     use crate::telegram::{TelegramLinkPatch, TelegramSettingsInput};
     use crate::tools::ToolPref;
-    use crate::AdminCtx;
 
     #[test]
     fn splits_long_messages_and_redacts_tokens() {
@@ -988,7 +992,10 @@ mod tests {
         assert!(chunks.iter().all(|c| c.chars().count() <= 20));
         assert_eq!(chunks.join("\n"), long);
         assert_eq!(
-            redact_token("GET https://api.telegram.org/bot123:SECRET/getMe", "123:SECRET"),
+            redact_token(
+                "GET https://api.telegram.org/bot123:SECRET/getMe",
+                "123:SECRET"
+            ),
             "GET https://api.telegram.org/bot<redacted>/getMe"
         );
     }
@@ -1102,7 +1109,10 @@ mod tests {
         .await
         .unwrap();
 
-        let bridge = tokio::spawn(core.clone().run_telegram_bridge_at(format!("http://{addr}")));
+        let bridge = tokio::spawn(
+            core.clone()
+                .run_telegram_bridge_at(format!("http://{addr}")),
+        );
 
         let wait_until = async |pred: &dyn Fn() -> bool| {
             for _ in 0..100 {
@@ -1254,7 +1264,8 @@ mod tests {
                 kind: torg_calendar::ItemKind::Event,
                 summary: "Dentist".into(),
                 location: Some("Main St".into()),
-                occurrence: torg_calendar::When::parse_input("2026-12-30T15:00:00Z", "UTC").unwrap(),
+                occurrence: torg_calendar::When::parse_input("2026-12-30T15:00:00Z", "UTC")
+                    .unwrap(),
                 at: "2026-12-30T15:00:00Z".parse().unwrap(),
             },
         );
@@ -1283,19 +1294,17 @@ mod tests {
                 kind: torg_calendar::ItemKind::Event,
                 summary: "MutedReminder".into(),
                 location: None,
-                occurrence: torg_calendar::When::parse_input("2026-12-30T16:00:00Z", "UTC").unwrap(),
+                occurrence: torg_calendar::When::parse_input("2026-12-30T16:00:00Z", "UTC")
+                    .unwrap(),
                 at: "2026-12-30T16:00:00Z".parse().unwrap(),
             },
         );
         tokio::time::sleep(Duration::from_millis(120)).await;
-        assert!(
-            !state
-                .lock()
-                .unwrap()
-                .sent
-                .iter()
-                .any(|m| m["text"].as_str().is_some_and(|t| t.contains("MutedReminder")))
-        );
+        assert!(!state.lock().unwrap().sent.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("MutedReminder"))
+        }));
 
         bridge.abort();
         server_task.abort();

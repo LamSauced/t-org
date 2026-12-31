@@ -114,9 +114,7 @@ fn err(m: impl Into<String>) -> MapError {
 
 fn parse_event_dt(dt: &EventDateTime) -> Result<When, MapError> {
     if let Some(d) = dt.date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let date: Date = d
-            .parse()
-            .map_err(|e| err(format!("bad date {d:?}: {e}")))?;
+        let date: Date = d.parse().map_err(|e| err(format!("bad date {d:?}: {e}")))?;
         return Ok(When::Date(date));
     }
     let raw = dt
@@ -143,7 +141,8 @@ fn parse_event_dt(dt: &EventDateTime) -> Result<When, MapError> {
 
 fn parse_recurrence_dates(line: &str) -> Result<Vec<When>, MapError> {
     let wrapped = format!("BEGIN:VEVENT\r\n{line}\r\nEND:VEVENT\r\n");
-    let comps = ical::parse(&wrapped).map_err(|e| err(format!("bad recurrence line {line:?}: {e}")))?;
+    let comps =
+        ical::parse(&wrapped).map_err(|e| err(format!("bad recurrence line {line:?}: {e}")))?;
     let Some(prop) = comps.first().and_then(|c| c.properties.first()) else {
         return Ok(Vec::new());
     };
@@ -295,7 +294,9 @@ fn default_end(start: &When) -> When {
                 .unwrap_or(*datetime),
             tz: tz.clone(),
         },
-        When::Floating(dt) => When::Floating(dt.checked_add(jiff::Span::new().hours(1)).unwrap_or(*dt)),
+        When::Floating(dt) => {
+            When::Floating(dt.checked_add(jiff::Span::new().hours(1)).unwrap_or(*dt))
+        }
     }
 }
 
@@ -305,10 +306,7 @@ pub fn to_google(item: &ItemData, user_tz: &str) -> Result<Value, MapError> {
         .start
         .as_ref()
         .ok_or_else(|| err("event is missing start time"))?;
-    let end = item
-        .end
-        .clone()
-        .unwrap_or_else(|| default_end(start));
+    let end = item.end.clone().unwrap_or_else(|| default_end(start));
     let mut obj = serde_json::Map::new();
     obj.insert("summary".into(), json!(item.summary));
     if let Some(d) = &item.description {
@@ -395,12 +393,17 @@ mod tests {
         assert_eq!(body["summary"], "Standup");
         assert_eq!(body["start"]["timeZone"], "America/Los_Angeles");
         assert_eq!(body["start"]["dateTime"], "2026-03-01T09:00:00-08:00");
-        assert_eq!(body["recurrence"], json!(["RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR"]));
+        assert_eq!(
+            body["recurrence"],
+            json!(["RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR"])
+        );
         assert_eq!(body["reminders"]["useDefault"], false);
         assert_eq!(body["reminders"]["overrides"].as_array().unwrap().len(), 2);
 
         let mut parsed_ev: GoogleEvent = serde_json::from_value(body).unwrap();
-        parsed_ev.recurrence.push("EXDATE;TZID=America/Los_Angeles:20260304T090000".into());
+        parsed_ev
+            .recurrence
+            .push("EXDATE;TZID=America/Los_Angeles:20260304T090000".into());
         let back = from_google(&parsed_ev, "u1").unwrap();
         assert_eq!(back.summary, "Standup");
         assert_eq!(back.rrule.as_deref(), Some("FREQ=WEEKLY;BYDAY=MO,WE,FR"));

@@ -2146,7 +2146,10 @@ mod tests {
             .unwrap();
         assert_eq!((acct.kind.as_str(), acct.name.as_str()), ("google", email));
         assert_eq!(cals.len(), 3, "primary + Work + Holidays: {cals:?}");
-        assert!(cals.iter().any(|c| c.name.as_deref() == Some("Holidays") && !c.writable));
+        assert!(
+            cals.iter()
+                .any(|c| c.name.as_deref() == Some("Holidays") && !c.writable)
+        );
         assert!(matches!(
             core.finish_google_auth(Some(&ctx), &state, &code).await,
             Err(Error::Invalid(_))
@@ -2173,14 +2176,22 @@ mod tests {
             .unwrap();
         let rep = sync(&core, &ctx, acct.id).await;
         assert_eq!(rep.pulled_changed, 3);
-        let win_from = mon.to_datetime(jiff::civil::Time::midnight()).to_zoned_datetime(la.clone()).unwrap().timestamp() - jiff::SignedDuration::from_hours(48);
+        let win_from = mon
+            .to_datetime(jiff::civil::Time::midnight())
+            .to_zoned_datetime(la.clone())
+            .unwrap()
+            .timestamp()
+            - jiff::SignedDuration::from_hours(48);
         let win_to = win_from + jiff::SignedDuration::from_hours(24 * 14);
         let occs = core
             .list_occurrences(&ctx, win_from, win_to, Some(link.calendar_id))
             .await
             .unwrap();
         assert!(occs.iter().any(|o| o.summary == "From Google"));
-        assert!(occs.iter().any(|o| o.summary == "Company Offsite" && o.all_day));
+        assert!(
+            occs.iter()
+                .any(|o| o.summary == "Company Offsite" && o.all_day)
+        );
         assert!(occs.iter().any(|o| o.summary == "Weekly Sync (moved)"));
         assert_eq!(
             occs.iter()
@@ -2205,7 +2216,10 @@ mod tests {
         let issued = m.issued_access_tokens();
         let rep = sync(&core, &ctx, acct.id).await;
         assert_eq!(rep.pushed_changed, 1);
-        assert!(m.issued_access_tokens() > issued, "expiring token refreshed");
+        assert!(
+            m.issued_access_tokens() > issued,
+            "expiring token refreshed"
+        );
         assert!(
             m.list_raw_events("primary")
                 .iter()

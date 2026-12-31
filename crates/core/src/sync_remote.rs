@@ -133,8 +133,10 @@ fn google_ev_id(url: &str) -> RResult<(String, String)> {
 }
 
 fn normalize_color(c: Option<String>) -> Option<String> {
-    c.filter(|c| c.len() >= 7 && c.starts_with('#') && c[1..7].bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|c| c[..7].to_ascii_lowercase())
+    c.filter(|c| {
+        c.len() >= 7 && c.starts_with('#') && c[1..7].bytes().all(|b| b.is_ascii_hexdigit())
+    })
+    .map(|c| c[..7].to_ascii_lowercase())
 }
 
 /// A stored etag usable as a Graph/Google change key (composite etags are not).
@@ -811,9 +813,14 @@ async fn google_put(
                 obj.remove("recurrence");
                 obj.insert("recurringEventId".into(), serde_json::json!(ev.id));
                 if let Some(ost) = &inst.original_start_time {
-                    obj.insert("originalStartTime".into(), serde_json::to_value(ost).unwrap());
+                    obj.insert(
+                        "originalStartTime".into(),
+                        serde_json::to_value(ost).unwrap(),
+                    );
                 }
-                g.client.update_event(&cal_id, &inst.id, &patch, None).await?;
+                g.client
+                    .update_event(&cal_id, &inst.id, &patch, None)
+                    .await?;
             }
         }
         for ex in &master.data.exdates {

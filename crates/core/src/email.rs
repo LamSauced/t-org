@@ -345,10 +345,7 @@ fn attachment_refs(
             ));
         };
         let inline = a.get("inline").and_then(Value::as_bool).unwrap_or(false);
-        let cid = a
-            .get("cid")
-            .and_then(Value::as_str)
-            .and_then(clean_cid);
+        let cid = a.get("cid").and_then(Value::as_str).and_then(clean_cid);
         out.push(ParsedAttachment {
             source,
             inline,
@@ -565,7 +562,11 @@ pub(crate) fn preview(from: &str, drafts: &[Draft], limit: usize) -> String {
                 .iter()
                 .map(|a| {
                     if let Some(cid) = &a.cid {
-                        format!("{} ({}, inline, cid: {cid})", a.filename, human_size(a.size))
+                        format!(
+                            "{} ({}, inline, cid: {cid})",
+                            a.filename,
+                            human_size(a.size)
+                        )
                     } else {
                         format!("{} ({})", a.filename, human_size(a.size))
                     }
@@ -1055,11 +1056,15 @@ impl Core {
     }
 }
 
-fn attachment_part(info: &AttachmentInfo, data: &[u8], inline: bool) -> std::result::Result<lettre::message::SinglePart, String> {
+fn attachment_part(
+    info: &AttachmentInfo,
+    data: &[u8],
+    inline: bool,
+) -> std::result::Result<lettre::message::SinglePart, String> {
     use lettre::message::Attachment;
     let ct = ContentType::parse(&info.content_type).unwrap_or(ContentType::TEXT_PLAIN);
-    let text = info.content_type.starts_with("text/")
-        || info.content_type.starts_with("application/json");
+    let text =
+        info.content_type.starts_with("text/") || info.content_type.starts_with("application/json");
     let make = || {
         if inline {
             Attachment::new_inline(info.cid.clone().unwrap_or_else(|| info.filename.clone()))

@@ -130,7 +130,10 @@ impl MockGoogle {
         let app = Router::new()
             .route("/token", post(token_endpoint))
             .route("/calendar/v3/users/me/calendarList", get(list_calendars))
-            .route("/calendar/v3/users/me/calendarList/{cal_id}", get(get_calendar))
+            .route(
+                "/calendar/v3/users/me/calendarList/{cal_id}",
+                get(get_calendar),
+            )
             .route(
                 "/calendar/v3/calendars/{cal_id}/events",
                 get(list_events).post(create_event),
@@ -173,7 +176,10 @@ impl MockGoogle {
         let u = Url::parse(authorize_url).expect("authorize url");
         let q: HashMap<String, String> = u.query_pairs().into_owned().collect();
         assert_eq!(q.get("client_id").map(String::as_str), Some(CLIENT_ID));
-        assert_eq!(q.get("code_challenge_method").map(String::as_str), Some("S256"));
+        assert_eq!(
+            q.get("code_challenge_method").map(String::as_str),
+            Some("S256")
+        );
         let code = rand_token();
         self.state.lock().unwrap().codes.insert(
             code.clone(),
@@ -226,7 +232,11 @@ impl MockGoogle {
 }
 
 fn oauth_error(code: &str) -> Response {
-    (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": code }))).into_response()
+    (
+        StatusCode::BAD_REQUEST,
+        axum::Json(json!({ "error": code })),
+    )
+        .into_response()
 }
 
 fn issue(s: &mut MockState, email: &str, with_refresh: bool) -> Value {
@@ -348,7 +358,11 @@ async fn get_calendar(
     }
     match s.calendars.iter().find(|c| c.id == cal_id) {
         Some(c) => axum::Json(cal_json(c)).into_response(),
-        None => (StatusCode::NOT_FOUND, axum::Json(json!({ "error": { "message": "not found" } }))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({ "error": { "message": "not found" } })),
+        )
+            .into_response(),
     }
 }
 
@@ -364,13 +378,21 @@ async fn list_events(
     }
     let since: Option<u64> = if let Some(tok) = q.get("syncToken") {
         let Ok(v) = tok.parse::<u64>() else {
-            return (StatusCode::GONE, axum::Json(json!({ "error": { "message": "Sync token invalid" } }))).into_response();
+            return (
+                StatusCode::GONE,
+                axum::Json(json!({ "error": { "message": "Sync token invalid" } })),
+            )
+                .into_response();
         };
         if s.invalidated_before
             .get(&cal_id)
             .is_some_and(|cut| v <= *cut)
         {
-            return (StatusCode::GONE, axum::Json(json!({ "error": { "message": "Sync token expired" } }))).into_response();
+            return (
+                StatusCode::GONE,
+                axum::Json(json!({ "error": { "message": "Sync token expired" } })),
+            )
+                .into_response();
         }
         Some(v)
     } else {
@@ -412,7 +434,11 @@ async fn get_event(
     }
     match s.events.get(&cal_id).and_then(|m| m.get(&ev_id)) {
         Some((ev, _)) => axum::Json(ev.clone()).into_response(),
-        None => (StatusCode::NOT_FOUND, axum::Json(json!({ "error": { "message": "not found" } }))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({ "error": { "message": "not found" } })),
+        )
+            .into_response(),
     }
 }
 

@@ -234,10 +234,12 @@ impl Core {
             let data: Option<Vec<u8>> = self
                 .db()
                 .read(move |c| {
-                    Ok(c.query_row("SELECT data FROM files WHERE id = ?1", [&id_q], |r| {
-                        r.get(0)
-                    })
-                    .ok())
+                    Ok(
+                        c.query_row("SELECT data FROM files WHERE id = ?1", [&id_q], |r| {
+                            r.get(0)
+                        })
+                        .ok(),
+                    )
                 })
                 .await?;
             let Some(data) = data else { continue };
@@ -288,7 +290,9 @@ impl Core {
                         "SELECT source_id, version FROM memory_sources
                          WHERE user_id = ?1 AND kind = 'file' AND source_id NOT LIKE 'upload:%'",
                     )?;
-                    let rows = st.query_map([&uid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+                    let rows = st
+                        .query_map([&uid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<_>>()?;
                     Ok(rows)
                 }
             })

@@ -58,7 +58,9 @@ impl GoogleClient {
         let base = Url::parse(&format!("{}/", base.trim().trim_end_matches('/')))
             .map_err(|e| Error::Config(format!("invalid Google Calendar API URL: {e}")))?;
         if !matches!(base.scheme(), "http" | "https") {
-            return Err(Error::Config("Google Calendar API URL must be http(s)".into()));
+            return Err(Error::Config(
+                "Google Calendar API URL must be http(s)".into(),
+            ));
         }
         Ok(Self { base, token })
     }
@@ -330,7 +332,10 @@ mod tests {
         let ev_id = "abc_123+xyz";
         let cal_url = c.calendar_url(cal_id);
         let ev_url = c.event_url(cal_id, ev_id);
-        assert_eq!(GoogleClient::calendar_id_from_url(&cal_url).as_deref(), Some(cal_id));
+        assert_eq!(
+            GoogleClient::calendar_id_from_url(&cal_url).as_deref(),
+            Some(cal_id)
+        );
         assert_eq!(
             GoogleClient::event_id_from_url(&ev_url),
             Some((cal_id.to_owned(), ev_id.to_owned()))
