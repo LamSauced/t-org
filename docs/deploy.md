@@ -125,7 +125,7 @@ Command-line flags, environment variables, or a TOML file (`--config`, default
 | Admins choose a working folder on this machine | `--allow-folders` / `T_ORG_ALLOW_FOLDERS` | `allow_folders` | off |
 | Remote access (paired devices from anywhere) | `t-org-server config remote --state on` | Admin → Server | off ([remote.md](remote.md)) |
 | STUN servers for remote access | `T_ORG_STUN_SERVERS` (comma-separated, empty = none) | | Google, Cloudflare |
-| Google/Microsoft sync (work in progress) | `--experimental-oauth-sync` / `T_ORG_EXPERIMENTAL_OAUTH_SYNC` | `experimental_oauth_sync` | off |
+| Microsoft sync (work in progress) | `--experimental-oauth-sync` / `T_ORG_EXPERIMENTAL_OAUTH_SYNC` | `experimental_oauth_sync` | off |
 | Session lifetime (days, sliding) | | `session_ttl_days` | 90 |
 | Invite validity (hours) | | `invite_ttl_hours` | 168 |
 | Master key (instead of `<data dir>/master.key`) | `T_ORG_MASTER_KEY` (base64) | | |
@@ -136,11 +136,9 @@ database: Admin pages or `t-org-server config …` (`config show` prints them).
 
 ### Google and Microsoft calendar sync
 
-Work in progress: built and tested against mocks, not yet verified with the real
-services, so it's off and the app shows it as "coming soon". Use CalDAV (iCloud,
-Fastmail, Nextcloud, Radicale…) meanwhile. To experiment anyway, start the server
-with `--experimental-oauth-sync` and follow docs/google-sync.md /
-docs/microsoft-sync.md.
+Google Calendar REST API v3 sync is enabled by default (see `docs/google-sync.md`).
+Microsoft (Outlook) sync is still a work in progress and stays off unless you start
+with `--experimental-oauth-sync` (see `docs/microsoft-sync.md`).
 
 ## Backups
 

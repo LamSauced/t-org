@@ -8,6 +8,7 @@ export interface FileRef {
   id: string;
   name: string;
   size: number;
+  content_type?: string;
 }
 
 const MARKER = /^\[attached file "(.+?)" file_id=([0-9a-f-]{36}) size=(\d+) type=(\S+)\]$/gm;
@@ -18,8 +19,8 @@ export const fileMarker = (f: StoredFile): string =>
 /** Message text without the marker lines, and the files they named. */
 export function splitAttachments(text: string): { text: string; files: FileRef[] } {
   const files: FileRef[] = [];
-  const rest = text.replace(MARKER, (_, name: string, id: string, size: string) => {
-    files.push({ id, name, size: Number(size) });
+  const rest = text.replace(MARKER, (_, name: string, id: string, size: string, content_type: string) => {
+    files.push({ id, name, size: Number(size), content_type });
     return "";
   });
   return { text: rest.trim(), files };

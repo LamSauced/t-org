@@ -1,69 +1,62 @@
 # Google Calendar sync — admin setup
 
-> **Work in progress.** Built and tested against mocks only, not yet verified with the real service, so it's turned off: the app shows it as "coming soon". Start the server with `--experimental-oauth-sync` to try it.
+t-org syncs Google calendars over the **Google Calendar REST API v3** using
+OAuth 2.0 (authorization code + PKCE). Each server needs one OAuth client,
+registered once by the admin. Users then connect their own Google accounts and
+choose which calendars (primary, secondary, or read-only shared) to sync.
 
-t-org syncs Google calendars over Google's **CalDAV API** using OAuth 2.0
-(authorization code + PKCE). Each server needs one OAuth client, registered once
-by the admin. Users then connect their own Google accounts.
-
-> Built and tested against a mock of Google's endpoints. Check each step
-> against Google's current Cloud console before going live.
+Google Calendar sync is **enabled by default** on both `t-org-server` and
+`t-org-desktop`.
 
 ## 1. Google Cloud project
 
-1. Create (or pick) a project in the Google Cloud console.
-2. **APIs & Services → Library**: enable the **CalDAV API**.
-3. **OAuth consent screen**: user type *External* (or *Internal* for a Workspace
-   org). Add the scopes `openid`, `email` and
-   `https://www.googleapis.com/auth/calendar`.
-   - While the app is in **Testing** status only listed *test users* can sign in,
-     and Google expires their refresh tokens after about 7 days, so users would
-     have to reconnect weekly. Publish the app (calendar scopes may require
-     Google's verification) for long-lived access.
+1. Create (or pick) a project in the [Google Cloud console](https://console.cloud.google.com/).
+2. **APIs & Services → Library**: search for **Google Calendar API** and click **Enable**.
+3. **Google Auth Platform / OAuth consent screen**:
+   - Choose *External* (or *Internal* for a Google Workspace organization).
+   - Add the scopes: `openid`, `email`, and `https://www.googleapis.com/auth/calendar`.
+   - While the app is in **Testing** mode, add your Google email under **Test users**.
+     *(Note: Google expires refresh tokens after ~7 days while in Testing mode. Publish the app for long-lived access.)*
 
-## 2. OAuth client — pick the type that matches how users connect
+## 2. Create an OAuth 2.0 client ID
 
-| Client type | Redirect | Use when |
-|---|---|---|
-| **Web application** | `https://<public-url>/api/sync/oauth/callback` (Google requires HTTPS except for localhost) | The server has a public HTTPS URL; users connect from any browser, including phones. |
-| **Desktop app** | loopback `http://127.0.0.1:<port>/…` (any port) | No public URL; users connect from the t-org desktop app (M7), which hands the code to the server. |
+Under **APIs & Services → Credentials → Create Credentials → OAuth client ID**, choose **Web application** and register the **Authorized redirect URI** shown under **Admin → Server → Google Calendar sync** in t-org:
 
-Google allows loopback redirects only for Desktop-type clients and exact,
-pre-registered URIs for Web clients, so one client can't serve both flows.
-Choose based on your deployment.
+- **Desktop app (`t-org-desktop` hosting locally):** `http://127.0.0.1:7700/api/sync/oauth/callback` (use the exact port shown in Admin → Server if different).
+- **Self-hosted server with a public URL:** `https://<public-url>/api/sync/oauth/callback`.
+
+Copy the generated **Client ID** and **Client secret**.
 
 ## 3. Configure t-org
 
+Open **Admin → Server → Google Calendar sync**, paste the **Client ID** and
+**Client secret**, and click **Save**.
+
+Or via the CLI:
+
 ```sh
-t-org-server config public-url https://org.example.com      # Web client only
+t-org-server config public-url https://org.example.com      # public server only
 echo -n "$CLIENT_SECRET" | t-org-server config google --client-id "$CLIENT_ID" --client-secret-stdin
 t-org-server config show     # prints the redirect URI to register with Google
 ```
 
-Or via the admin API: `PUT /api/admin/server {"public_url": ...}` and
-`PUT /api/admin/oauth/google {"client_id": ..., "client_secret": ...}`.
 The client secret is encrypted at rest and never returned by the API.
 
-## 4. How users connect
+## 4. Connect your account
 
-1. `POST /api/sync/oauth/google/start` → `{authorize_url, state, redirect_uri}`
-   (desktop clients pass `{"redirect_uri": "http://127.0.0.1:<port>/cb"}`).
-2. The user approves access at `authorize_url`.
-3. Google redirects to the callback: either this server's
-   `/api/sync/oauth/callback` (Web client), or the desktop app's loopback
-   listener, which then calls `POST /api/sync/oauth/google/finish {state, code}`.
-4. The new account lists the user's calendars; link them with
-   `POST /api/sync/accounts/{id}/links` as with any CalDAV account.
+1. Open **Settings → Sync** (directly on the server or desktop app; OAuth callbacks are disabled over remote access tunnels) and click **Connect Google**.
+2. Approve access in your browser.
+3. Choose which calendars to link (**Sync** for two-way or **Read-only** for pull-only).
 
-Security properties: PKCE (S256); `state` is random, single-use, bound to the user
-who started, and expires after 10 minutes; redirect URIs are limited to this
-server's callback or loopback addresses; tokens are encrypted at rest; access
-tokens are refreshed shortly before expiry. If the user revokes access in their
-Google account, the account shows `needs_auth` until they connect again (which
-repairs the same account and keeps its calendar links).
+## Sync features & security
 
-## Endpoint overrides
+- Discovers all calendars in `calendarList` (primary, secondary, shared, colors, read/write role).
+- Syncs single events, all-day events, recurring series (`RRULE` + `EXDATE`), edited/cancelled occurrence exceptions, locations, descriptions, and reminders.
+- Uses incremental `syncToken` polling with automatic full resync on HTTP `410 Gone`.
+- Uses PKCE (S256), random single-use `state` bound to the initiating user (10-minute expiry), encrypted token storage, automatic token refresh before expiry (and once on HTTP `401`), and clean reconnect without duplicating accounts.
+- If you revoke access in your Google account, the account shows `sign in again` until you reconnect.
 
-`PUT /api/admin/oauth/google` also accepts `auth_url`, `token_url`,
-`caldav_principal` and `caldav_primary` (`{email}` placeholder). They default to
-Google's endpoints and exist for testing (the test suite points them at a mock).
+## Endpoint overrides (testing)
+
+`PUT /api/admin/oauth/google` also accepts `auth_url`, `token_url`, and `api_url`
+(default: `https://www.googleapis.com/calendar/v3`) for testing against a mock server.

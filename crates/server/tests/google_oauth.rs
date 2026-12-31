@@ -9,7 +9,6 @@ use torg_core::users::NewUser;
 use torg_core::{AdminCtx, Core, CoreConfig, Role, SecretBox};
 use torg_server::{AppState, router};
 use torg_sync::mock_google::{CLIENT_ID, CLIENT_SECRET, MockGoogle};
-use torg_sync::radicale::Radicale;
 use tower::ServiceExt;
 
 async fn call(
@@ -79,18 +78,13 @@ fn enc(s: &str) -> String {
 #[tokio::test]
 async fn browser_redirect_flow() {
     let email = "lam@example.com";
-    let Some(r) = Radicale::start_with_users(&[(email, MockGoogle::RADICALE_PASSWORD)]) else {
-        return;
-    };
-    let m = MockGoogle::start(&r.url()).await;
+    let m = MockGoogle::start().await;
     let dir = tempfile::tempdir().unwrap();
+    // Google Calendar v3 sync works with default CoreConfig (oauth_sync: false).
     let core = Core::open(
         dir.path().join("db"),
         SecretBox::from_key(&[4; 32]),
-        CoreConfig {
-            oauth_sync: true,
-            ..Default::default()
-        },
+        CoreConfig::default(),
     )
     .await
     .unwrap();
@@ -126,7 +120,7 @@ async fn browser_redirect_flow() {
         Some(json!({
             "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
             "auth_url": m.auth_url(), "token_url": m.token_url(),
-            "caldav_principal": m.principal_template(), "caldav_primary": m.primary_template()
+            "api_url": m.api_url()
         })),
     )
     .await;
@@ -147,7 +141,7 @@ async fn browser_redirect_flow() {
         Method::PUT,
         "/api/admin/oauth/google",
         Some(&admin),
-        Some(json!({"caldav_primary": "https://x/no-placeholder/"})),
+        Some(json!({"api_url": "not-a-url"})),
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
@@ -183,6 +177,18 @@ async fn browser_redirect_flow() {
     let accounts: Value = serde_json::from_str(&accounts).unwrap();
     assert_eq!(accounts[0]["kind"], "google");
     assert_eq!(accounts[0]["name"], email);
+    let id = accounts[0]["id"].as_str().unwrap();
+    let (st, cals) = call(
+        &app,
+        Method::GET,
+        &format!("/api/sync/accounts/{id}/calendars"),
+        Some(&lam),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{cals}");
+    assert!(cals.contains("Holidays"));
+    assert!(cals.contains("Work"));
 
     // Replays and garbage are refused without echoing input.
     let (st, _) = call(&app, Method::GET, &cb, None, None).await;

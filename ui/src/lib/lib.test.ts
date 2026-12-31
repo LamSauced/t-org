@@ -54,7 +54,7 @@ describe("chat attachments", () => {
     const text = `Please email this to Ana.\n\n${fileMarker(f)}`;
     const r = splitAttachments(text);
     expect(r.text).toBe("Please email this to Ana.");
-    expect(r.files).toEqual([{ id: f.id, name: "report final.pdf", size: 2048 }]);
+    expect(r.files).toEqual([{ id: f.id, name: "report final.pdf", size: 2048, content_type: "application/pdf" }]);
     expect(splitAttachments("no files here")).toEqual({ text: "no files here", files: [] });
   });
 });
@@ -79,5 +79,81 @@ describe("pairing", () => {
     const d = newDeviceKey();
     const req = pairRequest(p, d, "Pixel 8");
     expect(schnorr.verify(hexToBytes(req.signature), pairDigest(p.s, p.c, d.public, "Pixel 8"), hexToBytes(d.public))).toBe(true);
+  });
+});
+
+import { DEFAULT_THEME_PREFS, THEMES, buildCssVars, contrastFg, resolvePalette, sanitizePrefs } from "./theme";
+
+describe("theme", () => {
+  it("sanitizes stored preferences and rejects invalid values", () => {
+    expect(sanitizePrefs(null)).toEqual(DEFAULT_THEME_PREFS);
+    expect(
+      sanitizePrefs({
+        theme: "unknown",
+        accent: "red",
+        font: "comic",
+        fontSize: "xl",
+        radius: "huge",
+        density: "airy",
+        tuiChrome: "yes",
+        scanlines: true,
+      }),
+    ).toEqual({
+      ...DEFAULT_THEME_PREFS,
+      scanlines: true,
+    });
+    expect(sanitizePrefs({ theme: "amber", accent: "#AABBCC", font: "sans" })).toEqual({
+      ...DEFAULT_THEME_PREFS,
+      theme: "amber",
+      accent: "#aabbcc",
+      font: "sans",
+    });
+  });
+
+  it("picks readable foreground colors for custom accents", () => {
+    expect(contrastFg("#39ff88")).toBe("#0b0e12");
+    expect(contrastFg("#ffb02e")).toBe("#0b0e12");
+    expect(contrastFg("#1d6f42")).toBe("#ffffff");
+    expect(contrastFg("#2f3c7e")).toBe("#ffffff");
+  });
+
+  it("resolves system theme and applies custom accent overrides", () => {
+    expect(THEMES.some((t) => t.id === "system")).toBe(true);
+    const light = resolvePalette({ ...DEFAULT_THEME_PREFS, theme: "system" }, true);
+    const dark = resolvePalette({ ...DEFAULT_THEME_PREFS, theme: "system" }, false);
+    expect(light.scheme).toBe("light");
+    expect(dark.scheme).toBe("dark");
+    const overridden = resolvePalette({ ...DEFAULT_THEME_PREFS, theme: "terminal", accent: "#ffb02e" }, false);
+    expect(overridden.accent).toBe("#ffb02e");
+    expect(overridden.accentFg).toBe("#0b0e12");
+    expect(overridden.accentSoft).toContain("#ffb02e");
+  });
+
+  it("builds CSS variables for TUI sharp/mono and rounded/sans presets", () => {
+    const tui = buildCssVars(DEFAULT_THEME_PREFS, false);
+    expect(tui["--font"]).toBe("var(--mono)");
+    expect(tui["--radius"]).toBe("0px");
+    expect(tui["--radius-pill"]).toBe("0px");
+    expect(tui["--ctrl-h"]).toBe("34px");
+    expect(tui["--shadow"]).toBe("none");
+
+    const soft = buildCssVars(
+      {
+        ...DEFAULT_THEME_PREFS,
+        theme: "paper",
+        font: "sans",
+        fontSize: "lg",
+        radius: "rounded",
+        density: "comfortable",
+        tuiChrome: false,
+      },
+      true,
+    );
+    expect(soft["--font"]).toBe("var(--sans)");
+    expect(soft["--font-size"]).toBe("15.5px");
+    expect(soft["--radius"]).toBe("10px");
+    expect(soft["--radius-pill"]).toBe("999px");
+    expect(soft["--ctrl-h"]).toBe("40px");
+    expect(soft["--shadow"]).not.toBe("none");
   });
 });

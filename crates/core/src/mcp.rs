@@ -888,6 +888,7 @@ fn tool_def(row: &ServerRow, conn: &Arc<Conn>, t: &RemoteTool) -> ToolDef {
     };
     let tool = Arc::new(McpTool {
         conn: conn.clone(),
+        server_name: row.name.clone(),
         remote_name: t.name.clone(),
         spec: spec.clone(),
     });
@@ -911,13 +912,53 @@ fn tool_def(row: &ServerRow, conn: &Arc<Conn>, t: &RemoteTool) -> ToolDef {
 
 struct McpTool {
     conn: Arc<Conn>,
+    server_name: String,
     remote_name: String,
     spec: ToolSpec,
+}
+
+fn summarize_mcp_args(args: &Value) -> String {
+    let Some(map) = args.as_object() else {
+        return String::new();
+    };
+    if map.is_empty() {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    for (k, v) in map {
+        let mut s = match v {
+            Value::String(s) => format!("{s:?}"),
+            other => other.to_string(),
+        };
+        if s.chars().count() > 60 {
+            s = format!("{}…", s.chars().take(60).collect::<String>());
+        }
+        parts.push(format!("{k}={s}"));
+    }
+    let mut out = parts.join(", ");
+    if out.chars().count() > 240 {
+        out = format!("{}…", out.chars().take(240).collect::<String>());
+    }
+    out
 }
 
 impl Tool for McpTool {
     fn spec(&self) -> ToolSpec {
         self.spec.clone()
+    }
+
+    fn describe<'a>(
+        &'a self,
+        _cx: &'a ToolCx<'a>,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Option<String>> {
+        let args_summary = summarize_mcp_args(args);
+        let summary = if args_summary.is_empty() {
+            format!("{} · {}", self.server_name, self.remote_name)
+        } else {
+            format!("{} · {}({args_summary})", self.server_name, self.remote_name)
+        };
+        Box::pin(async move { Some(summary) })
     }
 
     fn call<'a>(
@@ -1356,5 +1397,17 @@ mod tests {
         assert!(!ok);
         let s = core.refresh_mcp_server(&alice, s.id).await.unwrap();
         assert_eq!(s.status.state, "error", "{:?}", s.status);
+    }
+
+    #[test]
+    fn summarizes_mcp_arguments_compactly() {
+        assert_eq!(summarize_mcp_args(&json!({})), "");
+        assert_eq!(
+            summarize_mcp_args(&json!({ "query": "flights", "limit": 5 })),
+            "limit=5, query=\"flights\""
+        );
+        let long = "x".repeat(120);
+        let s = summarize_mcp_args(&json!({ "text": long }));
+        assert!(s.ends_with('…') && s.len() < 80, "{s}");
     }
 }

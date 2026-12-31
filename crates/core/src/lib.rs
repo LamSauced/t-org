@@ -25,6 +25,7 @@ pub mod sessions;
 pub mod settings;
 pub mod sync;
 mod sync_remote;
+pub mod telegram;
 pub mod textract;
 pub mod tools;
 pub mod users;
@@ -98,6 +99,8 @@ struct CoreInner {
     ocr: ocr::OcrState,
     /// Remote access: settings changes and live status.
     remote: remote::RemoteState,
+    /// Telegram bot bridge: settings changes and live status.
+    telegram: telegram::TelegramState,
     models_dir: std::path::PathBuf,
     data_dir: std::path::PathBuf,
     /// OAuth sign-ins in progress, by `state`.
@@ -140,6 +143,7 @@ impl Core {
                 memory: Default::default(),
                 ocr: Default::default(),
                 remote: Default::default(),
+                telegram: Default::default(),
                 models_dir,
                 data_dir,
                 #[cfg(test)]

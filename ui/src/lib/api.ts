@@ -121,8 +121,11 @@ export const api = {
   deleteProvider: (id: string) => json<void>("DELETE", `/api/providers/${id}`),
   models: (id: string) => json<T.ModelInfo[]>("GET", `/api/providers/${id}/models`),
   conversations: () => json<T.Conversation[]>("GET", "/api/conversations"),
-  createConversation: () => json<T.Conversation>("POST", "/api/conversations"),
+  createConversation: (b?: { title?: string; provider_id?: string; model?: string }) =>
+    json<T.Conversation>("POST", "/api/conversations", b),
   conversation: (id: string) => json<T.ConversationDetail>("GET", `/api/conversations/${id}`),
+  updateConversation: (id: string, b: { title?: string; provider_id?: string | null; model?: string | null }) =>
+    json<T.Conversation>("PATCH", `/api/conversations/${id}`, b),
   renameConversation: (id: string, title: string) => json<T.Conversation>("PATCH", `/api/conversations/${id}`, { title }),
   deleteConversation: (id: string) => json<void>("DELETE", `/api/conversations/${id}`),
   /** Returns the streaming response; read it with `readSse`. */
@@ -203,6 +206,7 @@ export const api = {
   deleteFile: (id: string) => json<void>("DELETE", `/api/files/${id}`),
   /** Save a file to the device (the download needs the auth header, so via a blob). */
   downloadFile: (id: string, name: string) => download(`/api/files/${id}`, name),
+  fileBlob: async (id: string) => (await raw("GET", `/api/files/${id}`)).blob(),
   workspace: () => json<T.WorkspaceInfo>("GET", "/api/workspace"),
   setWorkspace: (b: { enabled: boolean; path?: string }) => json<T.WorkspaceInfo>("PUT", "/api/workspace", b),
   workspaceEntries: (path: string) => json<T.WorkspaceEntry[]>("GET", `/api/workspace/entries?path=${encodeURIComponent(path)}`),
@@ -256,6 +260,14 @@ export const api = {
   remoteDevices: () => json<T.RemoteDevice[]>("GET", "/api/remote/devices"),
   renameRemoteDevice: (id: string, name: string) => json<void>("PATCH", `/api/remote/devices/${id}`, { name }),
   revokeRemoteDevice: (id: string) => json<void>("DELETE", `/api/remote/devices/${id}`),
+  telegramSettings: () => json<T.TelegramSettings>("GET", "/api/admin/telegram"),
+  setTelegramSettings: (b: { enabled?: boolean; bot_token?: string }) =>
+    json<T.TelegramSettings>("PUT", "/api/admin/telegram", b),
+  telegramStatus: () => json<T.TelegramUserStatus>("GET", "/api/telegram"),
+  createTelegramLink: () => json<T.TelegramLinkCode>("POST", "/api/telegram/link"),
+  updateTelegramLink: (b: { notify_reminders?: boolean }) =>
+    json<T.TelegramLinkInfo>("PATCH", "/api/telegram", b),
+  unlinkTelegram: () => json<void>("DELETE", "/api/telegram"),
   serverSettings: () => json<{ public_url: string | null }>("GET", "/api/admin/server"),
   setServerSettings: (public_url: string) => json<{ public_url: string | null }>("PUT", "/api/admin/server", { public_url }),
   googleSettings: () => json<T.GoogleOAuthSettings>("GET", "/api/admin/oauth/google"),

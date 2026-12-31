@@ -5,6 +5,7 @@
   import { fmtRelative } from "../../lib/time";
   import type { SessionInfo } from "../../lib/types";
   import PairedDevices from "./PairedDevices.svelte";
+  import TelegramLink from "./TelegramLink.svelte";
   import { forgetServer, remote } from "../../lib/remoteState.svelte";
 
   function forget() {
@@ -58,6 +59,8 @@
 {/if}
 
 <PairedDevices />
+
+<TelegramLink />
 
 <div class="card">
   <h2>Signed-in devices</h2>

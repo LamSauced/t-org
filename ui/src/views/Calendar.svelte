@@ -414,13 +414,13 @@
   .day:nth-child(7n + 7) { border-right: 0; }
   .day.other { background: color-mix(in srgb, var(--surface-2) 50%, transparent); }
   .day.other .num { color: var(--muted); }
-  .num { font-size: 0.8rem; padding: 0.1rem 0.3rem; align-self: flex-start; border-radius: 999px; pointer-events: none; }
+  .num { font-size: 0.8rem; padding: 0.1rem 0.3rem; align-self: flex-start; border-radius: var(--radius-pill); pointer-events: none; }
   .day.today .num { background: var(--accent); color: var(--accent-fg); }
   .chip {
     all: unset;
     font-size: 0.78rem;
     padding: 0.05rem 0.35rem;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -451,7 +451,7 @@
     position: absolute;
     box-sizing: border-box;
     padding: 0.1rem 0.35rem;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     font-size: 0.75rem;
     line-height: 1.25;
     overflow: hidden;
@@ -484,7 +484,7 @@
     cursor: pointer;
   }
   .row-ev:hover { background: var(--surface-2); }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c); flex-shrink: 0; }
+  .dot { width: 10px; height: 10px; border-radius: var(--radius-pill); background: var(--c); flex-shrink: 0; }
   .when { width: 5.5rem; flex-shrink: 0; color: var(--muted); font-size: 0.88rem; }
   .sep { margin-left: 0.35em; }
   .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -131,7 +131,11 @@ impl OpenAiCompat {
                     .iter()
                     .find_map(|k| m.get(*k).and_then(Value::as_u64))
                     .or_else(|| m.pointer("/meta/n_ctx").and_then(Value::as_u64));
-                Some(ModelInfo { id, context_length })
+                Some(ModelInfo {
+                    id,
+                    context_length,
+                    vision: detect_vision(&m),
+                })
             })
             .collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -221,6 +225,31 @@ fn message_json(m: &Message) -> Value {
         }
         role => json!({ "role": role.as_str(), "content": m.content }),
     }
+}
+
+/// Inspect common OpenAI-compatible model metadata fields for vision support.
+fn detect_vision(m: &Value) -> Option<bool> {
+    if let Some(v) = m.pointer("/capabilities/vision").and_then(Value::as_bool) {
+        return Some(v);
+    }
+    if let Some(v) = m.pointer("/meta/multimodal").and_then(Value::as_bool) {
+        return Some(v);
+    }
+    for ptr in [
+        "/input_modalities",
+        "/architecture/input_modalities",
+        "/modalities",
+    ] {
+        if let Some(arr) = m.pointer(ptr).and_then(Value::as_array)
+            && !arr.is_empty()
+        {
+            return Some(
+                arr.iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("image"))),
+            );
+        }
+    }
+    None
 }
 
 pub(crate) async fn check_status(
@@ -623,5 +652,26 @@ mod tests {
         );
         assert_eq!(error_message(r#"{"detail":"nope"}"#), "nope");
         assert_eq!(error_message("plain text"), "plain text");
+    }
+
+    #[test]
+    fn detects_vision_capabilities_from_model_metadata() {
+        assert_eq!(
+            detect_vision(&serde_json::json!({ "input_modalities": ["text", "image"] })),
+            Some(true)
+        );
+        assert_eq!(
+            detect_vision(&serde_json::json!({ "capabilities": { "vision": true } })),
+            Some(true)
+        );
+        assert_eq!(
+            detect_vision(&serde_json::json!({ "architecture": { "input_modalities": ["text", "IMAGE"] } })),
+            Some(true)
+        );
+        assert_eq!(
+            detect_vision(&serde_json::json!({ "input_modalities": ["text"] })),
+            Some(false)
+        );
+        assert_eq!(detect_vision(&serde_json::json!({})), None);
     }
 }

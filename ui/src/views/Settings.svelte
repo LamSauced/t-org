@@ -1,6 +1,7 @@
 <script lang="ts">
   import Tabs from "../components/Tabs.svelte";
   import { router } from "../lib/state.svelte";
+  import Appearance from "./settings/Appearance.svelte";
   import Assistant from "./settings/Assistant.svelte";
   import Devices from "./settings/Devices.svelte";
   import Email from "./settings/Email.svelte";
@@ -20,6 +21,7 @@
     current={tab}
     tabs={[
       ["profile", "Profile"],
+      ["appearance", "Appearance"],
       ["assistant", "Assistant"],
       ["models", "Models"],
       ["tools", "Tools"],
@@ -29,7 +31,8 @@
       ["devices", "Devices"],
     ]}
   />
-  {#if tab === "assistant"}<Assistant />
+  {#if tab === "appearance"}<Appearance />
+  {:else if tab === "assistant"}<Assistant />
   {:else if tab === "models"}<Models />
   {:else if tab === "tools"}<Tools />
   {:else if tab === "email"}<Email />

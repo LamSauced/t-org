@@ -17,6 +17,7 @@ mod providers;
 mod push;
 mod remote;
 mod sync;
+mod telegram;
 mod tools;
 mod workspace;
 
@@ -39,6 +40,17 @@ pub fn api() -> Router<AppState> {
             "/admin/remote",
             get(remote::get_settings).put(remote::put_settings),
         )
+        .route(
+            "/admin/telegram",
+            get(telegram::get_settings).put(telegram::put_settings),
+        )
+        .route(
+            "/telegram",
+            get(telegram::status)
+                .patch(telegram::update_link)
+                .delete(telegram::unlink),
+        )
+        .route("/telegram/link", post(telegram::create_link))
         .route("/auth/register", post(auth::register))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/sessions", get(auth::list_sessions))

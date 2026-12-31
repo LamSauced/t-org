@@ -23,10 +23,11 @@ use serde::{Deserialize, Serialize};
 use torg_calendar::ItemData;
 use torg_calendar::model::{parse_calendar, write_calendar};
 use torg_sync::caldav::{self, Client, Credentials, RemoteCalendar};
+use torg_sync::google::GoogleClient;
 use torg_sync::graph::GraphClient;
 use torg_sync::oauth;
 
-use crate::sync_remote::{GraphRemote, Known, Remote};
+use crate::sync_remote::{GoogleRemote, GraphRemote, Known, Remote};
 use uuid::Uuid;
 
 use crate::auth::UserCtx;
@@ -447,16 +448,16 @@ impl Core {
                 self.save_tokens(a.id, &tokens).await?;
             }
         }
+        let user = a.user_id;
+        let tz = self
+            .db()
+            .read(move |c| Ok(crate::settings::load(c, user)?.tz_name()))
+            .await?;
         if a.kind == "google" {
-            Client::new(&a.base_url, Credentials::Bearer(tokens.access_token))
-                .map(Remote::Dav)
-                .map_err(|e| SyncError::Local(Error::invalid(e.to_string())))
+            let client = GoogleClient::new(&a.base_url, tokens.access_token)
+                .map_err(|e| SyncError::Local(Error::invalid(e.to_string())))?;
+            Ok(Remote::Google(GoogleRemote::new(client, tz)))
         } else {
-            let user = a.user_id;
-            let tz = self
-                .db()
-                .read(move |c| Ok(crate::settings::load(c, user)?.tz_name()))
-                .await?;
             let client = GraphClient::new(&a.base_url, tokens.access_token)
                 .map_err(|e| SyncError::Local(Error::invalid(e.to_string())))?;
             Ok(Remote::Graph(GraphRemote::new(client, tz)))
@@ -479,26 +480,13 @@ impl Core {
             .await
     }
 
-    /// The account's calendars. Google may not list calendars via the
-    /// principal, so fall back to the account's primary calendar.
+    /// The account's calendars.
     async fn discover_for(
         &self,
-        a: &AccountRow,
+        _a: &AccountRow,
         remote: &Remote,
     ) -> std::result::Result<Vec<RemoteCalendar>, SyncError> {
-        let Remote::Dav(client) = remote else {
-            return Ok(remote.discover().await?);
-        };
-        match client.discover().await {
-            Ok(v) if !v.is_empty() || a.kind != "google" => Ok(v),
-            Err(caldav::Error::Unauthorized) => Err(caldav::Error::Unauthorized.into()),
-            Err(e) if a.kind != "google" => Err(e.into()),
-            _ => {
-                let cfg = self.google_config().await?;
-                let primary = cfg.primary_url(a.username.as_deref().unwrap_or_default());
-                Ok(vec![client.calendar_info(&primary).await?])
-            }
-        }
+        Ok(remote.discover().await?)
     }
 
     /// Add a CalDAV account after verifying the credentials. Returns the
@@ -642,7 +630,15 @@ impl Core {
             })
             .await?;
         let client = self.account_client(&row, false).await?;
-        let remote = self.discover_for(&row, &client).await?;
+        let remote = match self.discover_for(&row, &client).await {
+            Err(SyncError::Remote(caldav::Error::Unauthorized))
+                if matches!(row.kind.as_str(), "google" | "microsoft") =>
+            {
+                let fresh = self.account_client(&row, true).await?;
+                self.discover_for(&row, &fresh).await?
+            }
+            other => other?,
+        };
         Ok(remote
             .into_iter()
             .map(|r| {
@@ -1291,7 +1287,7 @@ impl Core {
         provider: OAuthProvider,
         redirect_uri: Option<String>,
     ) -> Result<OAuthStart> {
-        if !self.config().oauth_sync {
+        if provider == OAuthProvider::Microsoft && !self.config().oauth_sync {
             return Err(Error::invalid(OAUTH_WIP));
         }
         let oauth_provider = match provider {
@@ -1382,7 +1378,7 @@ impl Core {
                 (m.provider.clone(), None, Some(m))
             }
         };
-        let tokens = oauth_provider
+        let mut tokens = oauth_provider
             .exchange_code(code, &pending.verifier, &pending.redirect_uri)
             .await
             .map_err(|e| match e {
@@ -1396,32 +1392,43 @@ impl Core {
                 "{label} did not report the account's email address"
             ))
         })?;
+        let user = pending.user_id;
+        let kind = provider.kind();
+        let principal = match (&google, &microsoft) {
+            (Some(g), _) => g.api_url.clone(),
+            (_, Some(m)) => m.graph_url.clone(),
+            _ => unreachable!("one provider config is set"),
+        };
+        // Re-connecting the same Google/Microsoft account updates it instead of duplicating it.
+        let (email2, principal2) = (email.clone(), principal.clone());
+        let existing: Option<(Uuid, Option<Vec<u8>>)> = self
+            .db()
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT id, secret_enc FROM sync_accounts WHERE user_id = ?1 AND kind = ?3 AND username = ?2",
+                    params![user.to_string(), email2, kind],
+                    |r| Ok((uuid_at(r, 0)?, r.get(1)?)),
+                )
+                .optional()?)
+            })
+            .await?;
+        let (id, existing_secret) = match existing {
+            Some((id, sec)) => (id, sec),
+            None => (Uuid::now_v7(), None),
+        };
+        // If reconnecting and the provider omitted a new refresh_token, keep the existing one.
+        if tokens.refresh_token.is_none()
+            && let Some(enc) = existing_secret
+            && let Ok(raw) = self.secrets().decrypt_str(&secret_context(id), &enc)
+            && let Ok(old) = serde_json::from_str::<oauth::Tokens>(&raw)
+        {
+            tokens.refresh_token = old.refresh_token;
+        }
         if tokens.refresh_token.is_none() {
             return Err(Error::upstream(format!(
                 "{label} did not grant offline access (no refresh token); remove the app's access in your {label} account and try again"
             )));
         }
-        let user = pending.user_id;
-        let kind = provider.kind();
-        let principal = match (&google, &microsoft) {
-            (Some(g), _) => g.principal_url(&email),
-            (_, Some(m)) => m.graph_url.clone(),
-            _ => unreachable!("one provider config is set"),
-        };
-        // Re-connecting the same Google account updates it instead of duplicating it.
-        let (email2, principal2) = (email.clone(), principal.clone());
-        let existing: Option<Uuid> = self
-            .db()
-            .read(move |c| {
-                Ok(c.query_row(
-                    "SELECT id FROM sync_accounts WHERE user_id = ?1 AND kind = ?3 AND username = ?2",
-                    params![user.to_string(), email2, kind],
-                    |r| uuid_at(r, 0),
-                )
-                .optional()?)
-            })
-            .await?;
-        let id = existing.unwrap_or_else(Uuid::now_v7);
         let secret = self.secrets().encrypt_str(
             &secret_context(id),
             &serde_json::to_string(&tokens).map_err(|e| Error::Internal(e.into()))?,
@@ -2010,42 +2017,83 @@ mod tests {
 
     #[tokio::test]
     async fn google_sign_in_sync_refresh_and_revocation() {
+        use jiff::civil::{Date, Weekday};
+        use serde_json::json;
         use torg_sync::mock_google::{CLIENT_ID, CLIENT_SECRET, MockGoogle};
 
         use crate::server_settings::GoogleOAuthInput;
 
         let email = "lam@example.com";
-        let Some(r) = Radicale::start_with_users(&[(email, MockGoogle::RADICALE_PASSWORD)]) else {
-            return;
-        };
-        let m = MockGoogle::start(&r.url()).await;
-        // The "Google" side: the user's primary calendar with one event.
-        let google_side = Client::new(
-            &r.url(),
-            Credentials::Basic {
-                username: email.into(),
-                password: MockGoogle::RADICALE_PASSWORD.into(),
-            },
-        )
-        .unwrap();
-        let _ = google_side.discover().await;
-        let primary = format!("{}{email}/events/", r.url());
-        google_side.make_calendar(&primary, email).await.unwrap();
-        google_side
-            .put(
-                &format!("{primary}g1.ics"),
-                &vevent("g1", "From Google", "20260112T090000"),
-                None,
-            )
-            .await
-            .unwrap();
+        let m = MockGoogle::start().await;
 
-        let core = testutil::core().await;
+        let la = jiff::tz::TimeZone::get("America/Los_Angeles").unwrap();
+        let mut mon: Date = jiff::Timestamp::now().to_zoned_datetime(la.clone()).date()
+            + jiff::Span::new().days(30);
+        while mon.weekday() != Weekday::Monday {
+            mon = mon.tomorrow().unwrap();
+        }
+        let wed = mon.tomorrow().unwrap().tomorrow().unwrap();
+
+        // Seed a standalone event with a reminder, an all-day event, and a recurring series
+        // with one edited exception and one cancelled occurrence.
+        m.seed_event(
+            "primary",
+            json!({
+                "id": "g1",
+                "summary": "From Google",
+                "location": "Room 4",
+                "start": { "dateTime": format!("{mon}T09:00:00-08:00"), "timeZone": "America/Los_Angeles" },
+                "end": { "dateTime": format!("{mon}T10:00:00-08:00"), "timeZone": "America/Los_Angeles" },
+                "reminders": { "useDefault": false, "overrides": [{ "method": "popup", "minutes": 15 }] }
+            }),
+        );
+        m.seed_event(
+            "primary",
+            json!({
+                "id": "g_allday",
+                "summary": "Company Offsite",
+                "start": { "date": mon.to_string() },
+                "end": { "date": mon.tomorrow().unwrap().to_string() }
+            }),
+        );
+        m.seed_event(
+            "primary",
+            json!({
+                "id": "g_series",
+                "summary": "Weekly Sync",
+                "start": { "dateTime": format!("{mon}T11:00:00-08:00"), "timeZone": "America/Los_Angeles" },
+                "end": { "dateTime": format!("{mon}T11:30:00-08:00"), "timeZone": "America/Los_Angeles" },
+                "recurrence": ["RRULE:FREQ=DAILY;COUNT=4"]
+            }),
+        );
+        m.seed_event(
+            "primary",
+            json!({
+                "id": "g_series_ex1",
+                "recurringEventId": "g_series",
+                "originalStartTime": { "dateTime": format!("{}T11:00:00-08:00", mon.tomorrow().unwrap()), "timeZone": "America/Los_Angeles" },
+                "summary": "Weekly Sync (moved)",
+                "start": { "dateTime": format!("{}T13:00:00-08:00", mon.tomorrow().unwrap()), "timeZone": "America/Los_Angeles" },
+                "end": { "dateTime": format!("{}T13:30:00-08:00", mon.tomorrow().unwrap()), "timeZone": "America/Los_Angeles" }
+            }),
+        );
+        m.seed_event(
+            "primary",
+            json!({
+                "id": "g_series_cx",
+                "recurringEventId": "g_series",
+                "status": "cancelled",
+                "originalStartTime": { "dateTime": format!("{wed}T11:00:00-08:00"), "timeZone": "America/Los_Angeles" }
+            }),
+        );
+
+        // Google sync works even with `oauth_sync: false` (default config).
+        let core = testutil::core_with(crate::CoreConfig::default()).await;
         let ctx = login(&core, "lam", Role::User).await;
         core.set_chat_settings(
             &ctx,
             ChatSettings {
-                timezone: Some("Europe/Berlin".into()),
+                timezone: Some("America/Los_Angeles".into()),
                 ..Default::default()
             },
         )
@@ -2065,13 +2113,11 @@ mod tests {
                 client_secret: Some(CLIENT_SECRET.into()),
                 auth_url: Some(m.auth_url()),
                 token_url: Some(m.token_url()),
-                caldav_principal: Some(m.principal_template()),
-                caldav_primary: Some(m.primary_template()),
+                api_url: Some(m.api_url()),
             },
         )
         .await
         .unwrap();
-        // No public URL → the browser redirect isn't possible; foreign redirect URIs are refused.
         assert!(matches!(
             core.start_google_auth(&ctx, None).await,
             Err(Error::Invalid(_))
@@ -2090,38 +2136,35 @@ mod tests {
             .unwrap();
         let (_, code, state) = m.approve(&start.authorize_url, email);
         let bob = login(&core, "bob", Role::User).await;
-        assert!(
-            matches!(
-                core.finish_google_auth(Some(&bob), &state, &code).await,
-                Err(Error::Invalid(_))
-            ),
-            "state belongs to lam"
-        );
+        assert!(matches!(
+            core.finish_google_auth(Some(&bob), &state, &code).await,
+            Err(Error::Invalid(_))
+        ));
         let (acct, cals) = core
             .finish_google_auth(Some(&ctx), &state, &code)
             .await
             .unwrap();
         assert_eq!((acct.kind.as_str(), acct.name.as_str()), ("google", email));
-        assert!(
-            cals.iter()
-                .any(|c| c.url == format!("{}/{email}/events/", m.base)),
-            "{cals:?}"
-        );
-        assert!(
-            matches!(
-                core.finish_google_auth(Some(&ctx), &state, &code).await,
-                Err(Error::Invalid(_))
-            ),
-            "state is single-use"
-        );
+        assert_eq!(cals.len(), 3, "primary + Work + Holidays: {cals:?}");
+        assert!(cals.iter().any(|c| c.name.as_deref() == Some("Holidays") && !c.writable));
+        assert!(matches!(
+            core.finish_google_auth(Some(&ctx), &state, &code).await,
+            Err(Error::Invalid(_))
+        ));
 
-        // Link and sync both ways through the bearer-authenticated endpoint.
+        // Link primary calendar and pull.
+        let primary_url = cals
+            .iter()
+            .find(|c| c.name.as_deref() == Some("Personal"))
+            .unwrap()
+            .url
+            .clone();
         let link = core
             .link_calendar(
                 &ctx,
                 acct.id,
                 LinkInput {
-                    remote_url: format!("{}/{email}/events/", m.base),
+                    remote_url: primary_url,
                     mode: SyncMode::TwoWay,
                     calendar_id: None,
                 },
@@ -2129,17 +2172,31 @@ mod tests {
             .await
             .unwrap();
         let rep = sync(&core, &ctx, acct.id).await;
-        assert_eq!(rep.pulled_changed, 1);
+        assert_eq!(rep.pulled_changed, 3);
+        let win_from = mon.to_datetime(jiff::civil::Time::midnight()).to_zoned_datetime(la.clone()).unwrap().timestamp() - jiff::SignedDuration::from_hours(48);
+        let win_to = win_from + jiff::SignedDuration::from_hours(24 * 14);
+        let occs = core
+            .list_occurrences(&ctx, win_from, win_to, Some(link.calendar_id))
+            .await
+            .unwrap();
+        assert!(occs.iter().any(|o| o.summary == "From Google"));
+        assert!(occs.iter().any(|o| o.summary == "Company Offsite" && o.all_day));
+        assert!(occs.iter().any(|o| o.summary == "Weekly Sync (moved)"));
         assert_eq!(
-            occurrences(&core, &ctx, link.calendar_id).await[0].summary,
-            "From Google"
+            occs.iter()
+                .filter(|o| o.summary.starts_with("Weekly Sync"))
+                .count(),
+            3,
+            "4 daily occurrences minus 1 cancelled"
         );
+
+        // Push a new local event (also forces token refresh).
         core.create_event(
             &ctx,
             EventInput {
                 calendar_id: Some(link.calendar_id),
                 summary: Some("Made in t-org".into()),
-                start: Some("2026-01-13 10:00".into()),
+                start: Some(format!("{wed} 15:00")),
                 ..Default::default()
             },
         )
@@ -2148,18 +2205,39 @@ mod tests {
         let issued = m.issued_access_tokens();
         let rep = sync(&core, &ctx, acct.id).await;
         assert_eq!(rep.pushed_changed, 1);
+        assert!(m.issued_access_tokens() > issued, "expiring token refreshed");
         assert!(
-            m.issued_access_tokens() > issued,
-            "expiring token was refreshed"
-        );
-        assert!(
-            remote_data(&google_side, &primary)
-                .await
+            m.list_raw_events("primary")
                 .iter()
-                .any(|d| d.contains("SUMMARY:Made in t-org"))
+                .any(|e| e["summary"].as_str() == Some("Made in t-org"))
         );
 
-        // The tokens are stored encrypted.
+        // Incremental syncToken picks up a remote exception change.
+        m.seed_event(
+            "primary",
+            json!({
+                "id": "g_remote_new",
+                "summary": "Incremental Event",
+                "start": { "dateTime": format!("{wed}T17:00:00-08:00"), "timeZone": "America/Los_Angeles" },
+                "end": { "dateTime": format!("{wed}T18:00:00-08:00"), "timeZone": "America/Los_Angeles" }
+            }),
+        );
+        let rep = sync(&core, &ctx, acct.id).await;
+        assert_eq!(rep.pulled_changed, 1);
+        assert!(
+            core.list_occurrences(&ctx, win_from, win_to, Some(link.calendar_id))
+                .await
+                .unwrap()
+                .iter()
+                .any(|o| o.summary == "Incremental Event")
+        );
+
+        // Expired syncToken (HTTP 410) falls back cleanly to a full resync.
+        m.invalidate_sync_tokens("primary");
+        let rep = sync(&core, &ctx, acct.id).await;
+        assert!(rep.error.is_none());
+
+        // Tokens are stored encrypted.
         let id = acct.id;
         let raw: Vec<u8> = core
             .db()
@@ -2174,7 +2252,7 @@ mod tests {
             .unwrap();
         assert!(!raw.windows(13).any(|w| w == b"refresh_token"));
 
-        // Access revoked in the Google account → needs re-auth.
+        // Access revoked → needs_auth.
         m.revoke_all();
         let reps = core.sync_account_now(&ctx, acct.id).await.unwrap();
         assert!(reps[0].error.is_some());
@@ -2183,7 +2261,7 @@ mod tests {
             "needs_auth"
         );
 
-        // Signing in again repairs the same account (no duplicate) and keeps the link.
+        // Reconnect repairs the same account and preserves the calendar link.
         m.set_token_ttl(3600);
         let start = core
             .start_google_auth(&ctx, Some("http://localhost:9999/cb".into()))
@@ -2198,29 +2276,6 @@ mod tests {
         assert_eq!(again.links.len(), 1);
         let accounts = core.list_sync_accounts(&ctx).await.unwrap();
         assert_eq!((accounts.len(), accounts[0].status.as_str()), (1, "ok"));
-        sync(&core, &ctx, acct.id).await;
-
-        // If the principal can't list calendars, the primary calendar is still found.
-        core.set_google_oauth_settings(
-            &op,
-            GoogleOAuthInput {
-                caldav_principal: Some(format!("{}/{{email}}/missing/", m.base)),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let start = core
-            .start_google_auth(&ctx, Some("http://127.0.0.1:1/cb".into()))
-            .await
-            .unwrap();
-        let (_, code, state) = m.approve(&start.authorize_url, email);
-        let (_, cals) = core
-            .finish_google_auth(Some(&ctx), &state, &code)
-            .await
-            .unwrap();
-        assert_eq!(cals.len(), 1);
-        assert_eq!(cals[0].url, format!("{}/{email}/events/", m.base));
     }
 
     #[tokio::test]

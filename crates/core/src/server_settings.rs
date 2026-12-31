@@ -26,8 +26,7 @@ struct StoredGoogle {
     client_secret_enc: Option<String>,
     auth_url: Option<String>,
     token_url: Option<String>,
-    caldav_principal: Option<String>,
-    caldav_primary: Option<String>,
+    api_url: Option<String>,
 }
 
 /// What admins see (the secret itself is never returned).
@@ -38,9 +37,7 @@ pub struct GoogleOAuthSettings {
     pub has_client_secret: bool,
     pub auth_url: String,
     pub token_url: String,
-    /// `{email}` is replaced by the account's address.
-    pub caldav_principal: String,
-    pub caldav_primary: String,
+    pub api_url: String,
     /// The redirect URI to register with Google (requires a public URL).
     pub redirect_uri: Option<String>,
 }
@@ -52,8 +49,7 @@ pub struct GoogleOAuthInput {
     pub client_secret: Option<String>,
     pub auth_url: Option<String>,
     pub token_url: Option<String>,
-    pub caldav_principal: Option<String>,
-    pub caldav_primary: Option<String>,
+    pub api_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,17 +61,7 @@ pub struct ServerSettings {
 /// Resolved Google configuration for the sync engine.
 pub(crate) struct GoogleConfig {
     pub provider: Provider,
-    pub caldav_principal: String,
-    pub caldav_primary: String,
-}
-
-impl GoogleConfig {
-    pub fn principal_url(&self, email: &str) -> String {
-        self.caldav_principal.replace("{email}", email)
-    }
-    pub fn primary_url(&self, email: &str) -> String {
-        self.caldav_primary.replace("{email}", email)
-    }
+    pub api_url: String,
 }
 
 pub(crate) fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -118,14 +104,6 @@ fn reqwest_url(v: &str) -> Option<()> {
     (matches!(scheme, "http" | "https") && !rest.is_empty() && !rest.starts_with('/')).then_some(())
 }
 
-fn check_template(v: &str, field: &str) -> Result<String> {
-    if !v.contains("{email}") {
-        return Err(Error::invalid(format!("{field} must contain {{email}}")));
-    }
-    reqwest_url(v).ok_or_else(|| Error::invalid(format!("{field} must be an http(s) URL")))?;
-    Ok(v.trim().to_owned())
-}
-
 fn view(s: &StoredGoogle, public_url: Option<&str>) -> GoogleOAuthSettings {
     GoogleOAuthSettings {
         configured: s.client_id.is_some(),
@@ -139,14 +117,10 @@ fn view(s: &StoredGoogle, public_url: Option<&str>) -> GoogleOAuthSettings {
             .token_url
             .clone()
             .unwrap_or_else(|| google::TOKEN_URL.into()),
-        caldav_principal: s
-            .caldav_principal
+        api_url: s
+            .api_url
             .clone()
-            .unwrap_or_else(|| google::CALDAV_PRINCIPAL.into()),
-        caldav_primary: s
-            .caldav_primary
-            .clone()
-            .unwrap_or_else(|| google::CALDAV_PRIMARY.into()),
+            .unwrap_or_else(|| google::CALENDAR_API_URL.into()),
         redirect_uri: public_url.map(|u| format!("{u}{OAUTH_CALLBACK_PATH}")),
     }
 }
@@ -219,12 +193,7 @@ impl Core {
         };
         let auth_url = opt(input.auth_url, |v| check_url(v, "auth_url"))?;
         let token_url = opt(input.token_url, |v| check_url(v, "token_url"))?;
-        let principal = opt(input.caldav_principal, |v| {
-            check_template(v, "caldav_principal")
-        })?;
-        let primary = opt(input.caldav_primary, |v| {
-            check_template(v, "caldav_primary")
-        })?;
+        let api_url = opt(input.api_url, |v| check_url(v, "api_url"))?;
         self.db()
             .write(move |c| {
                 let mut s = load_google(c)?;
@@ -240,11 +209,8 @@ impl Core {
                 if let Some(v) = token_url {
                     s.token_url = v;
                 }
-                if let Some(v) = principal {
-                    s.caldav_principal = v;
-                }
-                if let Some(v) = primary {
-                    s.caldav_primary = v;
+                if let Some(v) = api_url {
+                    s.api_url = v;
                 }
                 put(
                     c,
@@ -285,8 +251,7 @@ impl Core {
                 scopes: oauth::google::SCOPES.into(),
                 extra_params: oauth::google::extra_params(),
             },
-            caldav_principal: v.caldav_principal,
-            caldav_primary: v.caldav_primary,
+            api_url: v.api_url,
         })
     }
 

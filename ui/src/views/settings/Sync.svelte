@@ -2,6 +2,8 @@
   import Dialog from "../../components/Dialog.svelte";
   import Icon from "../../components/Icon.svelte";
   import { api } from "../../lib/api";
+  import { inDesktopApp } from "../../lib/notify";
+  import { remote as remoteState } from "../../lib/remoteState.svelte";
   import { fail, session, toast } from "../../lib/state.svelte";
   import { fmtRelative } from "../../lib/time";
   import type { Calendar, DiscoveredCalendar, SyncAccount, SyncConflict } from "../../lib/types";
@@ -25,6 +27,7 @@
 
   // OAuth
   let waitingFor: string | null = $state(null);
+  let authUrl: string | null = $state(null);
 
   const calName = (id: string) => calendars.find((c) => c.id === id)?.name ?? "calendar";
   const kindLabel: Record<SyncAccount["kind"], string> = { caldav: "CalDAV", google: "Google", microsoft: "Microsoft" };
@@ -56,16 +59,22 @@
     }
   }
 
-  /** Open the provider's sign-in in a new window; the server's callback page finishes it. */
+  /** Open the provider's sign-in in the browser; the server's callback page finishes it. */
   async function connect(provider: "google" | "microsoft") {
-    const win = window.open("", "_blank");
+    const desktop = inDesktopApp();
+    const win = desktop ? null : window.open("", "_blank");
     try {
       const start = await api.oauthStart(provider);
-      if (win) {
+      authUrl = start.authorize_url;
+      if (desktop) {
+        // In the desktop shell, navigating off-origin opens the system browser without leaving this view.
+        location.href = start.authorize_url;
+      } else if (win) {
         win.opener = null; // the sign-in page gets no handle back to t-org
         win.location.href = start.authorize_url;
+      } else {
+        location.href = start.authorize_url;
       }
-      else location.href = start.authorize_url;
       const before = new Set(accounts.map((a) => `${a.id}:${a.status}:${a.last_error ?? ""}`));
       waitingFor = provider;
       for (let i = 0; i < 90 && waitingFor === provider; i++) {
@@ -75,6 +84,7 @@
         if (changed) {
           accounts = now;
           waitingFor = null;
+          authUrl = null;
           toast(`${kindLabel[provider]} account connected`);
           openLinks(changed);
           return;
@@ -85,6 +95,7 @@
       fail(e);
     } finally {
       waitingFor = null;
+      authUrl = null;
     }
   }
 
@@ -203,17 +214,25 @@
 <div class="card">
   <div class="row wrap">
     <h2 class="spacer">Calendar accounts</h2>
+    <button
+      class="small"
+      onclick={() => connect("google")}
+      disabled={!!waitingFor || remoteState.paired}
+      title={remoteState.paired ? "Connect Google directly from the server or desktop app (OAuth callbacks aren't available over remote access)" : undefined}
+    >Connect Google</button>
     {#if session.oauthSync}
-      <button class="small" onclick={() => connect("google")} disabled={!!waitingFor}>Connect Google</button>
       <button class="small" onclick={() => connect("microsoft")} disabled={!!waitingFor}>Connect Microsoft</button>
     {:else}
-      <button class="small" disabled title="Work in progress: use CalDAV for now">Google · coming soon</button>
       <button class="small" disabled title="Work in progress: use CalDAV for now">Microsoft · coming soon</button>
     {/if}
     <button class="small primary" onclick={() => (davOpen = true)}><Icon name="plus" size={16} />CalDAV</button>
   </div>
   {#if waitingFor}
-    <p class="muted small">Finish signing in to {kindLabel[waitingFor as SyncAccount["kind"]]} in the window that opened… <button class="ghost small" onclick={() => (waitingFor = null)}>Cancel</button></p>
+    <p class="muted small">
+      Finish signing in to {kindLabel[waitingFor as SyncAccount["kind"]]} in the window that opened…
+      {#if authUrl}<a href={authUrl} target="_blank" rel="noopener">Open sign-in page</a>{/if}
+      <button class="ghost small" onclick={() => (waitingFor = null)}>Cancel</button>
+    </p>
   {/if}
   <ul class="list">
     {#each accounts as a (a.id)}
@@ -248,7 +267,7 @@
       </li>
     {:else}
       <li class="muted small">
-        No accounts yet. Connect any CalDAV server (iCloud, Fastmail, Nextcloud, Radicale…).{#if !session.oauthSync} Google and Microsoft (Outlook) sync are coming later.{/if}
+        No accounts yet. Connect Google or any CalDAV server (iCloud, Fastmail, Nextcloud, Radicale…).{#if !session.oauthSync} Microsoft (Outlook) sync is coming later.{/if}
       </li>
     {/each}
   </ul>

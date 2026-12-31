@@ -33,25 +33,29 @@ Open work as of 2026-12-30 (all planned milestones done; deployment docs + Docke
 - [ ] iOS app (Tauri iOS) if wanted; the Home Screen web app covers it for now.
 
 ## Needs outside setup
-- [ ] **Google and Microsoft sync (work in progress, turned off)**: verify against the real services
-      (Google OAuth client, Entra app; HTTPS public URL), then enable by default instead of
-      `--experimental-oauth-sync` and drop the "coming soon" UI.
+- [ ] **Google Calendar REST API v3 sync** (enabled by default; tested against mocks): verify with a real Google Cloud OAuth client (see `docs/google-sync.md`).
+- [ ] **Microsoft (Outlook) sync (work in progress, turned off)**: verify against a real Entra app (`--experimental-oauth-sync`), then enable by default and drop the "coming soon" UI.
 - [ ] Try other CalDAV servers (Fastmail, iCloud, Nextcloud); only Radicale is tested.
+
+## Telegram bot bridge (built 2026-12-30)
+- [x] Outbound HTTPS long-polling bridge (`getUpdates`): encrypted bot token in Admin → Server, one-time `/link` / `?start=` deep-link codes in Settings → Devices.
+- [x] One active conversation per linked chat (`/new`, `/cancel`, `/status`, `/help`), inline tool approval buttons (`Approve` / `Always` / `Deny`), calendar & task reminder forwarding.
+- [ ] Verify live with a real `@BotFather` token.
 
 ## Email (built 2026-12-30)
 - [x] SMTP account per user, draft → approve → send batches (docs/email.md).
 - [x] Attachments (uploaded files, notes, events as .ics, text files) and HTML (Markdown → safe HTML).
-- [ ] Inline images; reading the inbox (IMAP) if wanted; Gmail/Outlook sign-in instead of app passwords
-      once the OAuth work is done.
+- [x] Inline CID image attachments in Markdown HTML email (`inline: true`, `cid`).
+- [ ] Reading the inbox (IMAP) if wanted; Gmail/Outlook sign-in instead of app passwords once verified.
 
 ## Files (built 2026-12-30)
 - [x] Assistant reads uploads (text, PDF, DOCX, ODT) and works in a per-user folder (docs/files.md).
 - [x] Spreadsheets (XLSX/XLS/ODS), slides (PPTX/ODP), OCR for images and scanned PDFs (ocrs, in-process).
 - [x] Images for vision models (per-provider switch, `view_image`); OCR text for the others.
-- [x] Working-folder files in memory; earlier versions listed and restorable (UI + assistant, ask first).
-- [ ] Follow-ups: CCITT/JBIG2 scans (fax-style PDFs); OCR languages beyond Latin script; auto-detect vision
-      from the server's model list (llama.cpp reports `input_modalities`); indexing uploads (not just the
-      folder) into memory; image thumbnails in chat; watching a custom folder for changes instead of rescanning.
+- [x] Working-folder files and uploaded files indexed in memory; earlier versions listed and restorable (UI + assistant, ask first).
+- [x] Image thumbnails with lightbox preview in chat (and composer pending thumbnails).
+- [x] Vision auto-detection from provider `/models` metadata (`capabilities.vision`, `input_modalities`, `meta.multimodal`).
+- [ ] Follow-ups: CCITT/JBIG2 scans (fax-style PDFs); OCR languages beyond Latin script; watching a custom folder for changes instead of rescanning.
 
 ## Remote access (started 2026-12-30; design in docs/remote.md)
 - [x] Step 1: server identity, pairing (QR/link, one-time codes, Allow/Deny on by default, users pair their own
@@ -63,8 +67,8 @@ Open work as of 2026-12-30 (all planned milestones done; deployment docs + Docke
 - [x] Step 3: web app on GitHub Pages: `build:pages` (relative paths, own CSP allowing wss:), Connect screen
       (camera QR scan via BarcodeDetector/jsQR, paste or open the link), waiting-for-approval, indicator (direct /
       relayed / can't reach + retry), offline screen, Forget this server, API version check, Pages workflow,
-      subfolder-safe manifest + service worker. **To publish: repo Settings → Pages → Source: GitHub Actions.**
-- [ ] Step 4: desktop and Android: "connect to a paired server" in the launcher.
+      subfolder-safe manifest + service worker.
+- [x] Step 4: desktop and Android: "connect to a paired server" in the launcher.
 - [ ] Step 5: tests across two simulated NATs, relay-only (TURN), tampered server key, revoked device, relays down.
 - [ ] Later: passkeys / TOTP for remote sign-in; limits on what remote sessions may do (commands/folders);
       trickle ICE (faster connects on slow networks); a reconnect test that drops the connection mid-stream;
@@ -72,12 +76,13 @@ Open work as of 2026-12-30 (all planned milestones done; deployment docs + Docke
 
 ## Follow-ups
 - MCP: resources and prompts, OAuth for remote servers, `tools/list_changed` (manual reconnect for now).
-- Approvals: summaries exist for deletes and email; MCP and custom tools still show raw arguments.
+- [x] Approvals: human-readable summaries for deletes, email, MCP tools, and custom HTTP/shell tools.
 - Calendar: complete one instance of a recurring task, "this and following" edits, Graph delta queries,
   drag-to-move, VTIMEZONE blocks in exports.
-- Chat: per-conversation model picker, context-window-aware history trimming, offline editing.
+- Chat: context-window-aware history trimming, offline editing.
+- [x] Chat: per-conversation model picker.
 - Providers: per-user access lists and usage limits for shared providers.
-- Memory: a smaller built-in model option for low-memory machines (e.g. a BERT-size model); a "search everything" box in the
-  UI (the API exists: `/api/memory/search`); summaries of long conversations instead of per-message chunks;
+- Memory: a smaller built-in model option for low-memory machines (e.g. a BERT-size model); summaries of long conversations instead of per-message chunks;
   a vector index if anyone's data outgrows brute force.
+- [x] Memory: "search everything" modal in the UI (`Ctrl+K` / `⌘K` and nav Search button).
 

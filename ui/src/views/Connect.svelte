@@ -172,9 +172,9 @@
   .box { width: min(440px, 100%); }
   .brand { display: flex; align-items: center; gap: 0.6rem; }
   .brand h1 { font-size: 1.25rem; margin: 0; }
-  .logo { width: 22px; height: 22px; border-radius: 6px; background: var(--accent); }
-  .viewfinder { width: 100%; border-radius: 8px; background: #000; aspect-ratio: 1; object-fit: cover; }
-  .waiting { padding: 0.75rem; border: 1px solid var(--accent); border-radius: 8px; gap: 0.3rem; }
+  .logo { width: 22px; height: 22px; border-radius: var(--radius-sm); background: var(--accent); }
+  .viewfinder { width: 100%; border-radius: var(--radius-sm); background: #000; aspect-ratio: 1; object-fit: cover; }
+  .waiting { padding: 0.75rem; border: 1px solid var(--accent); border-radius: var(--radius-sm); gap: 0.3rem; }
   .error { color: var(--danger); margin: 0; }
   button.link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; align-self: flex-start; }
 </style>

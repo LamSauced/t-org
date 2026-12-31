@@ -10,6 +10,8 @@
   let editing: ProviderProfile | null = $state(null);
   let f = $state({ name: "", base_url: "", api_key: "", default_model: "", vision: false, shared: false });
   let testing: string | null = $state(null);
+  let detectedVision: string[] = $state([]);
+  let detecting = $state(false);
 
   const isAdmin = $derived(session.user?.role === "admin");
 
@@ -26,14 +28,40 @@
 
   function add() {
     editing = null;
+    detectedVision = [];
     f = { name: "", base_url: "", api_key: "", default_model: "", vision: false, shared: false };
     open = true;
   }
 
   function edit(p: ProviderProfile) {
     editing = p;
+    detectedVision = [];
     f = { name: p.name, base_url: p.base_url, api_key: "", default_model: p.default_model ?? "", vision: p.vision, shared: p.scope === "shared" };
     open = true;
+  }
+
+  async function detectVisionModels() {
+    if (!editing) return;
+    detecting = true;
+    try {
+      const m = await api.models(editing.id);
+      detectedVision = m.filter((x) => x.vision === true).map((x) => x.id);
+      const selected = m.find((x) => x.id === f.default_model);
+      if (selected?.vision === true && !f.vision) {
+        f.vision = true;
+        toast(`Enabled image support: ${selected.id} reports vision capability`);
+      } else if (selected?.vision === false) {
+        toast(`${selected.id} reports text-only`);
+      } else if (detectedVision.length) {
+        toast(`Vision models reported: ${detectedVision.slice(0, 3).join(", ")}${detectedVision.length > 3 ? ", …" : ""}`);
+      } else {
+        toast("Server did not report vision capabilities for its models");
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      detecting = false;
+    }
   }
 
   async function save() {
@@ -81,7 +109,12 @@
     testing = p.id;
     try {
       const m = await api.models(p.id);
-      toast(`${p.name}: reachable, ${m.length} model${m.length === 1 ? "" : "s"}${m.length ? ` (${m.slice(0, 3).map((x) => x.id).join(", ")}${m.length > 3 ? ", …" : ""})` : ""}`);
+      const vis = m.filter((x) => x.vision === true).length;
+      toast(
+        `${p.name}: reachable, ${m.length} model${m.length === 1 ? "" : "s"}` +
+          (vis ? `, ${vis} with vision` : "") +
+          (m.length ? ` (${m.slice(0, 3).map((x) => x.id).join(", ")}${m.length > 3 ? ", …" : ""})` : ""),
+      );
     } catch (e) {
       fail(e);
     } finally {
@@ -128,9 +161,19 @@
       <input type="password" bind:value={f.api_key} autocomplete="off" />
     </label>
     <label><span>Default model</span><input bind:value={f.default_model} placeholder="e.g. llama3.1:8b" /></label>
-    <label class="check">
-      <input type="checkbox" bind:checked={f.vision} /> The model can see images
-    </label>
+    <div class="row wrap">
+      <label class="check spacer">
+        <input type="checkbox" bind:checked={f.vision} /> The model can see images
+      </label>
+      {#if editing}
+        <button type="button" class="small ghost" onclick={detectVisionModels} disabled={detecting}>
+          {detecting ? "Checking…" : "Auto-detect"}
+        </button>
+      {/if}
+    </div>
+    {#if detectedVision.length}
+      <p class="small muted hint">Vision reported for: {detectedVision.slice(0, 5).join(", ")}{detectedVision.length > 5 ? ", …" : ""}</p>
+    {/if}
     <p class="small muted hint">Turn on for vision models (e.g. Gemma 3, Qwen2.5-VL, GPT-4o): attached images are sent to them. Other models get the text found in images instead.</p>
     {#if isAdmin && !editing}<label class="check"><input type="checkbox" bind:checked={f.shared} /> Shared with all users</label>{/if}
   </form>

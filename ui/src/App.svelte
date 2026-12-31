@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from "./components/Icon.svelte";
   import RemoteIndicator from "./components/RemoteIndicator.svelte";
+  import SearchModal from "./components/SearchModal.svelte";
   import { forgetServer, pendingPairing, remote, reconnect } from "./lib/remoteState.svelte";
   import { API_VERSION, REMOTE_APP } from "./lib/version";
   import Connect from "./views/Connect.svelte";
@@ -14,9 +15,19 @@
   import Settings from "./views/Settings.svelte";
   import Tasks from "./views/Tasks.svelte";
 
+  let searchOpen = $state(false);
+
   $effect(() => {
     loadSession();
   });
+
+  function onGlobalKey(e: KeyboardEvent) {
+    if (!session.user) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      searchOpen = true;
+    }
+  }
 
   const nav = $derived([
     { path: "/chat", label: "Chat", icon: "chat" },
@@ -55,6 +66,8 @@
   );
 </script>
 
+<svelte:window onkeydown={onGlobalKey} />
+
 {#if (REMOTE_APP && !remote.paired) || (section === "/connect" && (!session.user || pendingPairing() !== null))}
   <Connect />
 {:else if !session.ready}
@@ -82,6 +95,9 @@
           <Icon name={item.icon} /><span>{item.label}</span>
         </a>
       {/each}
+      <button type="button" class="nav-search" onclick={() => (searchOpen = true)} title="Search everything (Ctrl+K)" aria-label="Search everything">
+        <Icon name="search" /><span>Search</span><kbd class="kbd">⌘K</kbd>
+      </button>
       <div class="spacer"></div>
       <RemoteIndicator />
       <div class="me">
@@ -108,6 +124,7 @@
     </main>
   </div>
 {/if}
+<SearchModal bind:open={searchOpen} />
 <Toasts />
 
 <style>
@@ -126,19 +143,40 @@
     border-right: 1px solid var(--border);
     background: var(--surface);
   }
-  .brand { display: flex; align-items: center; gap: 0.5rem; font-weight: 700; padding: 0.4rem 0.6rem 0.9rem; }
-  .logo { width: 20px; height: 20px; border-radius: 6px; background: var(--accent); }
+  .brand { display: flex; align-items: center; gap: 0.5rem; font-weight: 700; padding: 0.4rem 0.6rem 0.9rem; letter-spacing: 0.03em; }
+  .logo { width: 20px; height: 20px; border-radius: var(--radius-sm); background: var(--accent); flex: none; }
+  :global(html[data-tui="1"]) .brand { font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.08em; }
+  :global(html[data-tui="1"]) .logo { width: 10px; height: 18px; border-radius: 0; }
   nav a {
     display: flex;
     align-items: center;
     gap: 0.65rem;
-    padding: 0.5rem 0.65rem;
+    padding: 0.45rem 0.65rem;
     border-radius: var(--radius-sm);
+    border-left: 2px solid transparent;
     color: var(--text);
     text-decoration: none;
   }
   nav a:hover { background: var(--surface-2); }
-  nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; border-left-color: var(--accent); }
+  :global(html[data-tui="1"]) nav a.active::after { content: "<"; margin-left: auto; font-weight: 700; opacity: 0.85; }
+  .nav-search {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.45rem 0.65rem;
+    border: 0;
+    border-left: 2px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted);
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+  }
+  .nav-search:hover { background: var(--surface-2); color: var(--text); }
+  .nav-search span { flex: 1; }
+  .kbd { font-size: 0.7rem; padding: 0.1rem 0.35rem; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--muted); font-family: var(--mono); }
   .me { display: flex; align-items: center; gap: 0.25rem; padding: 0.25rem 0 0 0.6rem; border-top: 1px solid var(--border); padding-top: 0.5rem; }
   .me span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   main { min-width: 0; height: 100%; overflow-y: auto; }
@@ -154,8 +192,11 @@
       border-right: 0;
       border-top: 1px solid var(--border);
     }
-    .brand, .spacer, .me, nav :global(.indicator) { display: none; }
-    nav a { flex-direction: column; gap: 2px; font-size: 0.7rem; padding: 0.35rem 0.25rem; flex: 1; }
+    .brand, .spacer, .me, nav :global(.indicator), .kbd { display: none; }
+    nav a, .nav-search { flex-direction: column; gap: 2px; font-size: 0.7rem; padding: 0.35rem 0.25rem; flex: 1; align-items: center; border-left: 0; border-top: 2px solid transparent; }
+    nav a.active { border-left: 0; border-top-color: var(--accent); }
+    :global(html[data-tui="1"]) nav a.active::after { display: none; }
+    .nav-search span { flex: none; }
     main { grid-row: 1; }
   }
 </style>

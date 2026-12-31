@@ -1,15 +1,12 @@
-//! OAuth client + bearer-authenticated CalDAV against the Google mock.
+//! OAuth client + Google Calendar REST API v3 against the Google mock.
 
 #[allow(dead_code)]
 #[path = "../src/mock_google.rs"]
 mod mock_google;
-#[allow(dead_code)]
-#[path = "../src/radicale.rs"]
-mod radicale;
 
 use mock_google::{CLIENT_ID, CLIENT_SECRET, MockGoogle};
-use radicale::Radicale;
-use torg_sync::caldav::{Client, Credentials, Error as DavError};
+use torg_sync::caldav::Error as ApiError;
+use torg_sync::google::GoogleClient;
 use torg_sync::oauth::{Error, Pkce, Provider, random_state};
 
 fn provider(m: &MockGoogle, secret: &str) -> Provider {
@@ -25,11 +22,7 @@ fn provider(m: &MockGoogle, secret: &str) -> Provider {
 
 #[tokio::test]
 async fn code_exchange_refresh_and_revocation() {
-    let Some(r) = Radicale::start_with_users(&[("lam@example.com", MockGoogle::RADICALE_PASSWORD)])
-    else {
-        return;
-    };
-    let m = MockGoogle::start(&r.url()).await;
+    let m = MockGoogle::start().await;
     let p = provider(&m, CLIENT_SECRET);
     let redirect = "http://127.0.0.1:53682/callback";
     let pkce = Pkce::new();
@@ -63,17 +56,12 @@ async fn code_exchange_refresh_and_revocation() {
         "tokens must not appear in debug output"
     );
 
-    // Bearer CalDAV access works with the token; discovery through the principal.
-    let dav = Client::new(
-        &format!("{}/lam@example.com/", m.base),
-        Credentials::Bearer(tokens.access_token.clone()),
-    )
-    .unwrap();
-    dav.discover().await.unwrap();
-    dav.make_calendar(&format!("{}/lam@example.com/events/", m.base), "Primary")
-        .await
-        .unwrap();
-    assert_eq!(dav.discover().await.unwrap().len(), 1);
+    // Bearer Google Calendar API v3 access works with the token.
+    let client = GoogleClient::new(&m.api_url(), tokens.access_token.clone()).unwrap();
+    let cals = client.calendars().await.unwrap();
+    assert_eq!(cals.len(), 3);
+    assert!(cals.iter().any(|c| c.primary && c.is_writable()));
+    assert!(cals.iter().any(|c| c.display_name() == "Holidays" && !c.is_writable()));
 
     // Refresh keeps the refresh token (Google doesn't rotate it).
     let refreshed = p.refresh(&tokens).await.unwrap();
@@ -87,16 +75,12 @@ async fn code_exchange_refresh_and_revocation() {
         Err(Error::Server(_))
     ));
 
-    // Revoked: refresh fails with InvalidGrant, CalDAV says 401.
+    // Revoked: refresh fails with InvalidGrant, API says 401.
     m.revoke_all();
     assert!(matches!(
         p.refresh(&refreshed).await,
         Err(Error::InvalidGrant)
     ));
-    let dav = Client::new(
-        &format!("{}/lam@example.com/", m.base),
-        Credentials::Bearer(refreshed.access_token),
-    )
-    .unwrap();
-    assert!(matches!(dav.discover().await, Err(DavError::Unauthorized)));
+    let client = GoogleClient::new(&m.api_url(), refreshed.access_token).unwrap();
+    assert!(matches!(client.calendars().await, Err(ApiError::Unauthorized)));
 }

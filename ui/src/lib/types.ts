@@ -224,6 +224,7 @@ export interface ProviderProfile {
 export interface ModelInfo {
   id: string;
   context_length?: number;
+  vision?: boolean | null;
 }
 
 export interface ChatSettings {
@@ -506,6 +507,7 @@ export interface GoogleOAuthSettings {
   configured: boolean;
   client_id: string | null;
   has_client_secret: boolean;
+  api_url?: string;
   redirect_uri: string | null;
 }
 
@@ -560,4 +562,39 @@ export interface RemoteDevice {
   name: string;
   created_at: string;
   last_seen_at: string | null;
+}
+
+export interface TelegramStatus {
+  connected: boolean;
+  bot_username: string | null;
+  last_error: string | null;
+}
+
+export interface TelegramSettings {
+  enabled: boolean;
+  has_bot_token: boolean;
+  bot_username: string | null;
+  status: TelegramStatus;
+}
+
+export interface TelegramLinkInfo {
+  chat_id: number;
+  username: string | null;
+  label: string;
+  active_conversation_id: string | null;
+  notify_reminders: boolean;
+  created_at: string;
+  last_seen_at: string | null;
+}
+
+export interface TelegramUserStatus {
+  enabled: boolean;
+  bot_username: string | null;
+  link: TelegramLinkInfo | null;
+}
+
+export interface TelegramLinkCode {
+  code: string;
+  deep_link: string | null;
+  expires_at: string;
 }

@@ -173,6 +173,7 @@ impl Core {
                 Ok(())
             })
             .await?;
+        self.memory_wake();
         Ok(f)
     }
 
@@ -215,7 +216,12 @@ impl Core {
                 )?)
             })
             .await?;
-        if n == 0 { Err(Error::NotFound) } else { Ok(()) }
+        if n == 0 {
+            Err(Error::NotFound)
+        } else {
+            self.memory_wake();
+            Ok(())
+        }
     }
 }
 

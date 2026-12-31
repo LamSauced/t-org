@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import Dialog from "../components/Dialog.svelte";
   import Icon from "../components/Icon.svelte";
   import MessageView from "../components/MessageView.svelte";
   import { api, ApiError } from "../lib/api";
@@ -8,7 +9,7 @@
   import { readSse } from "../lib/sse";
   import { fail, navigate, router } from "../lib/state.svelte";
   import { fmtRelative } from "../lib/time";
-  import type { AgentEvent, ApprovalRequest, ChatMessage, Conversation, StoredFile } from "../lib/types";
+  import type { AgentEvent, ApprovalRequest, ChatMessage, Conversation, ModelInfo, ProviderProfile, StoredFile } from "../lib/types";
 
   let conversations: Conversation[] = $state([]);
   let messages: ChatMessage[] = $state([]);
@@ -28,8 +29,47 @@
   let input = $state("");
   // Files uploaded for the next message.
   let pending: StoredFile[] = $state([]);
+  let pendingThumbs: Record<string, string> = $state({});
   let uploading = $state(false);
   let picker: HTMLInputElement | undefined = $state();
+
+  // Per-conversation model picker.
+  let providers: ProviderProfile[] = $state([]);
+  let convProviderId: string | null = $state(null);
+  let convModel: string | null = $state(null);
+  let modelOpen = $state(false);
+  let pickProviderId = $state("");
+  let pickModel = $state("");
+  let pickModels: ModelInfo[] = $state([]);
+  let pickModelsLoading = $state(false);
+
+  const isImgFile = (f: StoredFile) =>
+    f.content_type.startsWith("image/") || /\.(png|jpe?g|gif|webp)$/i.test(f.filename);
+
+  $effect(() => {
+    const imgs = pending.filter(isImgFile);
+    if (!imgs.length) {
+      pendingThumbs = {};
+      return;
+    }
+    let alive = true;
+    const created: string[] = [];
+    for (const f of imgs) {
+      api
+        .fileBlob(f.id)
+        .then((blob) => {
+          if (!alive) return;
+          const url = URL.createObjectURL(blob);
+          created.push(url);
+          pendingThumbs = { ...pendingThumbs, [f.id]: url };
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+      for (const u of created) URL.revokeObjectURL(u);
+    };
+  });
 
   async function attach(list: FileList | null) {
     if (!list?.length) return;
@@ -78,6 +118,8 @@
     if (!id) {
       messages = [];
       title = "";
+      convProviderId = null;
+      convModel = null;
       return;
     }
     loading = true;
@@ -85,6 +127,8 @@
       const c = await api.conversation(id);
       messages = c.messages;
       title = c.title;
+      convProviderId = c.provider_id ?? null;
+      convModel = c.model ?? null;
       approvals = new Map(c.pending_approvals.map((a) => [a.call_id, a]));
       if (c.active) followRunning(id);
     } catch (e) {
@@ -98,6 +142,56 @@
 
   $effect(() => {
     loadList();
+    api.providers().then((p) => (providers = p)).catch(() => {});
+  });
+
+  async function openModelPicker() {
+    pickProviderId = convProviderId ?? "";
+    pickModel = convModel ?? "";
+    pickModels = [];
+    modelOpen = true;
+    if (pickProviderId) await loadPickModels(pickProviderId);
+  }
+
+  async function loadPickModels(pid: string) {
+    if (!pid) {
+      pickModels = [];
+      return;
+    }
+    pickModelsLoading = true;
+    try {
+      pickModels = await api.models(pid);
+    } catch {
+      pickModels = [];
+    } finally {
+      pickModelsLoading = false;
+    }
+  }
+
+  async function applyModelPicker(e: SubmitEvent) {
+    e.preventDefault();
+    const provider_id = pickProviderId || null;
+    const model = pickModel.trim() || null;
+    if (currentId) {
+      try {
+        const c = await api.updateConversation(currentId, { provider_id, model });
+        convProviderId = c.provider_id ?? null;
+        convModel = c.model ?? null;
+        modelOpen = false;
+      } catch (err) {
+        fail(err);
+      }
+    } else {
+      convProviderId = provider_id;
+      convModel = model;
+      modelOpen = false;
+    }
+  }
+
+  const activeModelLabel = $derived.by(() => {
+    if (convModel) return convModel;
+    if (convProviderId) return providers.find((p) => p.id === convProviderId)?.default_model ?? providers.find((p) => p.id === convProviderId)?.name ?? "Custom";
+    return model ?? "Model";
   });
   $effect(() => {
     open(currentId);
@@ -189,7 +283,11 @@
     busy = true;
     try {
       if (!id) {
-        const c = await api.createConversation();
+        const opts =
+          convProviderId || convModel
+            ? { ...(convProviderId ? { provider_id: convProviderId } : {}), ...(convModel ? { model: convModel } : {}) }
+            : undefined;
+        const c = await api.createConversation(opts);
         id = c.id;
         conversations = [c, ...conversations];
         justCreated = id;
@@ -318,7 +416,18 @@
       <button class="ghost icon back" onclick={() => navigate("/chat")} aria-label="All chats"><Icon name="left" /></button>
       <div class="title">
         <strong>{currentId ? title : "New chat"}</strong>
-        {#if model}<span class="badge">{model}</span>{/if}
+        {#if providers.length}
+          <button
+            type="button"
+            class={["badge model-btn", (convProviderId || convModel) && "accent"]}
+            onclick={openModelPicker}
+            title="Choose model for this conversation"
+          >
+            {activeModelLabel}
+          </button>
+        {:else if model}
+          <span class="badge">{model}</span>
+        {/if}
       </div>
       {#if currentId}
         <button class="ghost icon" onclick={rename} title="Rename" aria-label="Rename"><Icon name="edit" size={18} /></button>
@@ -360,7 +469,13 @@
     {#if pending.length || uploading}
       <div class="pending">
         {#each pending as f (f.id)}
-          <span class="chip"><Icon name="paperclip" size={14} />{f.filename} <span class="muted">{humanSize(f.size)}</span>
+          <span class="chip">
+            {#if pendingThumbs[f.id]}
+              <img class="pending-thumb" src={pendingThumbs[f.id]} alt={f.filename} />
+            {:else}
+              <Icon name="paperclip" size={14} />
+            {/if}
+            {f.filename} <span class="muted">{humanSize(f.size)}</span>
             <button type="button" class="ghost icon tiny" aria-label={`Remove ${f.filename}`} onclick={() => (pending = pending.filter((p) => p.id !== f.id))}><Icon name="x" size={12} /></button>
           </span>
         {/each}
@@ -396,6 +511,39 @@
   </section>
 </div>
 
+<Dialog bind:open={modelOpen} title="Model for this chat">
+  <form id="conv-model-form" class="stack" onsubmit={applyModelPicker}>
+    <label>
+      <span>Provider</span>
+      <select
+        bind:value={pickProviderId}
+        onchange={() => {
+          pickModel = "";
+          loadPickModels(pickProviderId);
+        }}
+      >
+        <option value="">Default (from Settings → Assistant)</option>
+        {#each providers as p (p.id)}
+          <option value={p.id}>{p.name} ({p.scope})</option>
+        {/each}
+      </select>
+    </label>
+    <label>
+      <span>Model {pickModelsLoading ? "(loading…)" : "(optional)"}</span>
+      <input bind:value={pickModel} list="conv-model-list" placeholder="Provider default" autocomplete="off" />
+      <datalist id="conv-model-list">
+        {#each pickModels as m (m.id)}
+          <option value={m.id}></option>
+        {/each}
+      </datalist>
+    </label>
+  </form>
+  {#snippet footer()}
+    <button type="button" onclick={() => (modelOpen = false)}>Cancel</button>
+    <button class="primary" type="submit" form="conv-model-form">Apply</button>
+  {/snippet}
+</Dialog>
+
 <style>
   .chat { display: grid; grid-template-columns: 270px 1fr; height: 100%; }
   .list { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--surface); }
@@ -426,7 +574,7 @@
   .pending-tool { color: var(--muted); font-size: 0.88rem; display: flex; gap: 0.4rem; align-items: center; margin: 0 0 0.5rem; }
   .err { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); padding: 0.6rem 0.8rem; border-radius: var(--radius-sm); display: flex; gap: 0.75rem; flex-wrap: wrap; }
   .typing { display: flex; gap: 4px; padding: 0.5rem 0; }
-  .typing span { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite ease-in-out; }
+  .typing span { width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--accent); animation: blink 1.2s infinite ease-in-out; }
   .typing span:nth-child(2) { animation-delay: 0.15s; }
   .typing span:nth-child(3) { animation-delay: 0.3s; }
   @keyframes blink { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
@@ -441,10 +589,13 @@
     padding: 0.5rem 1rem 1rem;
   }
   .pending { display: flex; flex-wrap: wrap; gap: 0.4rem; max-width: 800px; width: 100%; margin: 0 auto; padding: 0.25rem 1rem 0; }
-  .chip { display: inline-flex; align-items: center; gap: 0.3rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.3rem 0.15rem 0.6rem; font-size: 0.85rem; }
-  .chip .tiny { width: 22px; height: 22px; border-radius: 50%; padding: 0; }
-  .composer textarea { min-height: 42px; max-height: 200px; resize: none; border-radius: 20px; padding: 0.6rem 1rem; }
-  .composer button { border-radius: 50%; width: 42px; height: 42px; flex-shrink: 0; }
+  .chip { display: inline-flex; align-items: center; gap: 0.3rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-pill); padding: 0.15rem 0.3rem 0.15rem 0.6rem; font-size: 0.85rem; }
+  .pending-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: var(--radius-sm); }
+  .model-btn { cursor: pointer; border: 1px solid var(--border); }
+  .model-btn:hover { background: var(--surface-2); }
+  .chip .tiny { width: 22px; height: 22px; border-radius: var(--radius-sm); padding: 0; }
+  .composer textarea { min-height: 42px; max-height: 200px; resize: none; border-radius: var(--radius); padding: 0.55rem 0.85rem; }
+  .composer button { border-radius: var(--radius-sm); width: 42px; height: 42px; flex-shrink: 0; }
 
   @media (max-width: 899px) {
     .chat { grid-template-columns: 1fr; }

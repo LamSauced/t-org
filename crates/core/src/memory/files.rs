@@ -122,6 +122,23 @@ pub(crate) fn source_id(user: Uuid, rel: &str) -> String {
     format!("{user}:{rel}")
 }
 
+/// Memory source id of an uploaded file.
+pub(crate) fn upload_source_id(id: Uuid) -> String {
+    format!("upload:{id}")
+}
+
+fn upload_chunks(filename: &str, text: &str) -> Vec<Chunk> {
+    let text: String = text.chars().take(MAX_TEXT_CHARS).collect();
+    let label = format!("Upload \"{filename}\"");
+    chunk_text(&format!("Upload: {filename}"), &text)
+        .into_iter()
+        .map(|text| Chunk {
+            title: label.clone(),
+            text,
+        })
+        .collect()
+}
+
 impl Core {
     /// Bring every user's indexed working-folder files in line with their folder.
     pub(crate) async fn memory_reconcile_files(&self) -> Result<usize> {
@@ -159,8 +176,103 @@ impl Core {
             };
             changed += self.reconcile_user_files(user, root).await?;
         }
+        changed += self.reconcile_uploaded_files().await?;
         if changed >= PER_PASS {
             self.memory_wake();
+        }
+        Ok(changed)
+    }
+
+    async fn reconcile_uploaded_files(&self) -> Result<usize> {
+        let rows: Vec<(String, String, String, String, i64, i64)> = self
+            .db()
+            .read(|c| {
+                let mut st = c.prepare(
+                    "SELECT id, user_id, filename, content_type, size, created_at FROM files",
+                )?;
+                Ok(st
+                    .query_map([], |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
+        let indexed: HashMap<String, i64> = self
+            .db()
+            .read(|c| {
+                let mut st = c.prepare(
+                    "SELECT source_id, version FROM memory_sources
+                     WHERE kind = 'file' AND source_id LIKE 'upload:%'",
+                )?;
+                Ok(st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
+        let mut stale: std::collections::HashSet<String> = indexed.keys().cloned().collect();
+        let mut changed = 0;
+        for (id_str, uid, filename, content_type, size, created_at) in rows {
+            if !indexable(&filename) || size < 0 || size > crate::textract::MAX_INPUT as i64 {
+                continue;
+            }
+            let Ok(id) = id_str.parse::<Uuid>() else {
+                continue;
+            };
+            let sid = upload_source_id(id);
+            stale.remove(&sid);
+            if indexed.get(&sid) == Some(&created_at) || changed >= PER_PASS {
+                continue;
+            }
+            let id_q = id_str.clone();
+            let data: Option<Vec<u8>> = self
+                .db()
+                .read(move |c| {
+                    Ok(c.query_row("SELECT data FROM files WHERE id = ?1", [&id_q], |r| {
+                        r.get(0)
+                    })
+                    .ok())
+                })
+                .await?;
+            let Some(data) = data else { continue };
+            let name_for_task = filename.clone();
+            let ct_for_task = content_type.clone();
+            let chunks = tokio::task::spawn_blocking(move || {
+                crate::textract::extract_text(&name_for_task, &ct_for_task, &data).ok()
+            })
+            .await
+            .ok()
+            .flatten()
+            .map(|t| upload_chunks(&filename, &t))
+            .unwrap_or_default();
+            self.db()
+                .write(move |c| {
+                    let tx = c.transaction()?;
+                    replace_source(&tx, &uid, "file", &sid, created_at, None, &chunks)?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await?;
+            changed += 1;
+        }
+        if !stale.is_empty() {
+            changed += stale.len();
+            self.db()
+                .write(move |c| {
+                    let tx = c.transaction()?;
+                    for sid in &stale {
+                        drop_source(&tx, "file", sid)?;
+                    }
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await?;
         }
         Ok(changed)
     }
@@ -173,7 +285,8 @@ impl Core {
                 let uid = uid.clone();
                 move |c| {
                     let mut st = c.prepare(
-                        "SELECT source_id, version FROM memory_sources WHERE user_id = ?1 AND kind = 'file'",
+                        "SELECT source_id, version FROM memory_sources
+                         WHERE user_id = ?1 AND kind = 'file' AND source_id NOT LIKE 'upload:%'",
                     )?;
                     let rows = st.query_map([&uid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
                     Ok(rows)

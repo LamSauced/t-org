@@ -795,7 +795,7 @@ async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
         } => {
             if !core.config().oauth_sync {
                 eprintln!(
-                    "note: Google/Microsoft sync is a work in progress and turned off; \
+                    "note: Microsoft sync is a work in progress and turned off; \
                      settings are saved but users can't connect until the server runs with --experimental-oauth-sync"
                 );
             }
@@ -833,12 +833,6 @@ async fn config_cmd(core: &Core, cmd: ConfigCmd) -> Result<()> {
             client_id,
             client_secret_stdin,
         } => {
-            if !core.config().oauth_sync {
-                eprintln!(
-                    "note: Google/Microsoft sync is a work in progress and turned off; \
-                     settings are saved but users can't connect until the server runs with --experimental-oauth-sync"
-                );
-            }
             let secret = if client_secret_stdin {
                 Some(read_password(true)?.0)
             } else {

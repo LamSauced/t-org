@@ -55,7 +55,8 @@
   dialog.wide { width: min(760px, calc(100vw - 1.5rem)); }
   dialog::backdrop { background: rgb(0 0 0 / 40%); }
   .inner { display: flex; flex-direction: column; max-height: calc(100dvh - 2rem); }
-  header { display: flex; align-items: center; padding: 0.75rem 0.75rem 0.25rem 1rem; }
+  header { display: flex; align-items: center; padding: 0.75rem 0.75rem 0.5rem 1rem; }
+  :global(html[data-tui="1"]) header { border-bottom: 1px solid var(--border); padding-bottom: 0.6rem; }
   header h2 { flex: 1; margin: 0; }
   .body { padding: 0.5rem 1rem 1rem; overflow-y: auto; }
   footer { display: flex; gap: 0.5rem; justify-content: flex-end; padding: 0.75rem 1rem; border-top: 1px solid var(--border); flex-wrap: wrap; }

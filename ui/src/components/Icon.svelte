@@ -27,6 +27,7 @@
     upload: "M12 20V8M7 13l5-5 5 5M5 4h14",
     bell: "M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4",
     history: "M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2",
+    search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3",
   };
 </script>
 

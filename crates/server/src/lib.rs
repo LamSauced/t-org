@@ -74,6 +74,7 @@ pub async fn serve(
     let sync = tokio::spawn(core.clone().run_sync_scheduler());
     let memory = tokio::spawn(core.clone().run_memory_indexer());
     let push = tokio::spawn(core.clone().run_push_sender());
+    let telegram = tokio::spawn(core.clone().run_telegram_bridge());
     let state = AppState::new(core.clone());
     let remote = tokio::spawn(remote::run(core, router(state.clone())));
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
@@ -85,6 +86,7 @@ pub async fn serve(
     sync.abort();
     memory.abort();
     push.abort();
+    telegram.abort();
     remote.abort();
     res
 }

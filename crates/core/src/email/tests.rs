@@ -421,6 +421,7 @@ async fn delete_approvals_have_readable_summaries() {
 fn markdown_becomes_safe_html() {
     let h = render_html(
         "Hi **Ana**,\nsee [the plan](https://example.com) and [this](javascript:alert(1)).\n\n<img src=https://tracker.example/p.gif> ![logo](https://x.example/l.png)\n\n- one\n- two",
+        &[],
     );
     assert!(h.contains("<strong>Ana</strong>,<br />"), "{h}");
     assert!(
@@ -623,5 +624,68 @@ async fn attachment_problems_are_caught_when_drafting() {
     assert!(
         !data.contains("text/html") && data.contains("**not bold**"),
         "{data}"
+    );
+}
+
+#[tokio::test]
+async fn inline_cid_images_render_safely_and_reject_non_images() {
+    let (core, alice, inbox) = setup().await;
+    // Minimal 1x1 PNG bytes.
+    let png: Vec<u8> = vec![
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8,
+        6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 255, 255,
+        63, 0, 5, 254, 2, 254, 167, 53, 129, 132, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let img = core
+        .upload_file(&alice, "logo.png", Some("image/png"), png)
+        .await
+        .unwrap();
+    let txt = core
+        .upload_file(&alice, "notes.txt", Some("text/plain"), b"hello".to_vec())
+        .await
+        .unwrap();
+
+    // Non-image cannot be marked inline.
+    let bad = json!({
+        "messages": [{
+            "to": ["a@b.co"], "subject": "x", "body": "![x](cid:n)",
+            "attachments": [{ "file_id": txt.id, "inline": true, "cid": "n" }]
+        }]
+    });
+    let err = core
+        .draft_email_batch(&alice, parse_batch(&bad).unwrap())
+        .await
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("only image attachments"), "{err}");
+
+    // Inline PNG emits multipart/related + cid:logo, while external image is still stripped.
+    let good = json!({
+        "messages": [{
+            "to": ["a@b.co"], "subject": "With logo",
+            "body": "Hello!\n\n![Company \"logo\"](cid:logo)\n![track](https://evil.example/p.png)",
+            "attachments": [{ "file_id": img.id, "inline": true, "cid": "logo" }]
+        }]
+    });
+    let (id, prev) = core
+        .draft_email_batch(&alice, parse_batch(&good).unwrap())
+        .await
+        .unwrap();
+    assert!(prev.contains("inline, cid: logo"), "{prev}");
+    core.send_email_batch(&alice, id).await.unwrap();
+    let data = inbox.lock().unwrap()[0].data.clone();
+    assert!(data.contains("multipart/related"), "{data}");
+    assert!(data.contains("Content-ID: <logo>"), "{data}");
+    assert!(data.contains("Content-Disposition: inline"), "{data}");
+    let html_part = data
+        .split("Content-Type: text/html")
+        .nth(1)
+        .expect("html part");
+    let html_part = html_part.split("Content-ID:").next().unwrap_or(html_part);
+    assert!(
+        html_part.contains("cid:logo")
+            && html_part.contains("Company &quot;logo&quot;")
+            && !html_part.contains("evil.example"),
+        "{html_part}"
     );
 }

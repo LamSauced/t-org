@@ -2,6 +2,7 @@
   import { api } from "../../lib/api";
   import { fail, session, toast } from "../../lib/state.svelte";
   import RemoteAccess from "./RemoteAccess.svelte";
+  import Telegram from "./Telegram.svelte";
   import type { GoogleOAuthSettings, MicrosoftOAuthSettings, NetworkSettings } from "../../lib/types";
 
   let publicUrl = $state("");
@@ -15,7 +16,7 @@
     try {
       const [s, gs, ms, ns] = await Promise.all([
         api.serverSettings(),
-        session.oauthSync ? api.googleSettings() : null,
+        api.googleSettings(),
         session.oauthSync ? api.microsoftSettings() : null,
         api.networkSettings(),
       ]);
@@ -69,6 +70,15 @@
     }
   }
 
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Redirect URI copied");
+    } catch {
+      toast("Couldn't copy; select the URI instead", "error");
+    }
+  }
+
   async function saveMicrosoft(e: SubmitEvent) {
     e.preventDefault();
     try {
@@ -109,19 +119,17 @@
 
 <RemoteAccess />
 
-{#if !session.oauthSync}
-  <div class="card stack">
-    <h2>Google and Microsoft sync</h2>
-    <p class="muted small">
-      Work in progress: calendar sign-in with Google and Microsoft (Outlook) is built but not yet verified with the real services, so it's
-      turned off. Users can connect any CalDAV server meanwhile. The operator can try it with <code>--experimental-oauth-sync</code>.
-    </p>
-  </div>
-{:else}
+<Telegram />
+
 <form class="card stack" onsubmit={saveGoogle}>
   <h2>Google Calendar sync</h2>
-  <p class="muted small">Create an OAuth client in Google Cloud (CalDAV API enabled). See docs/google-sync.md.</p>
-  {#if google?.redirect_uri}<p class="small">Redirect URI to register: <code>{google.redirect_uri}</code></p>{/if}
+  <p class="muted small">Create an OAuth client in Google Cloud (Google Calendar API enabled). See docs/google-sync.md.</p>
+  {#if google?.redirect_uri}
+    <div class="row wrap small">
+      <span class="spacer">Redirect URI to register: <code>{google.redirect_uri}</code></span>
+      <button type="button" class="small" onclick={() => copy(google!.redirect_uri!)}>Copy</button>
+    </div>
+  {/if}
   <div class="grid2">
     <label><span>Client ID</span><input bind:value={g.client_id} autocomplete="off" /></label>
     <label><span>Client secret {google?.has_client_secret ? "(set; leave empty to keep)" : ""}</span><input type="password" bind:value={g.client_secret} autocomplete="off" /></label>
@@ -129,6 +137,15 @@
   <div><button class="primary" type="submit">Save</button> {#if google?.configured}<span class="badge ok">configured</span>{/if}</div>
 </form>
 
+{#if !session.oauthSync}
+  <div class="card stack">
+    <h2>Microsoft (Outlook) sync</h2>
+    <p class="muted small">
+      Work in progress: calendar sign-in with Microsoft (Outlook) is built but not yet verified with the real service, so it's
+      turned off. The operator can try it with <code>--experimental-oauth-sync</code>.
+    </p>
+  </div>
+{:else}
 <form class="card stack" onsubmit={saveMicrosoft}>
   <h2>Microsoft (Outlook) sync</h2>
   <p class="muted small">Register an app in Microsoft Entra with the Calendars.ReadWrite permission. See docs/microsoft-sync.md.</p>

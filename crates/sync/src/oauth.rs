@@ -11,17 +11,13 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Google's endpoints and the scopes needed for CalDAV access.
+/// Google's endpoints and the scopes needed for Calendar REST API v3 access.
 pub mod google {
     pub const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
     pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-    /// `openid email` returns an ID token naming the account; `calendar` grants CalDAV.
+    /// `openid email` returns an ID token naming the account; `calendar` grants full Calendar access.
     pub const SCOPES: &str = "openid email https://www.googleapis.com/auth/calendar";
-    /// `{email}` is replaced with the account's address.
-    pub const CALDAV_PRINCIPAL: &str =
-        "https://apidata.googleusercontent.com/caldav/v2/{email}/user";
-    pub const CALDAV_PRIMARY: &str =
-        "https://apidata.googleusercontent.com/caldav/v2/{email}/events/";
+    pub const CALENDAR_API_URL: &str = "https://www.googleapis.com/calendar/v3";
 
     /// Return a refresh token, and ask for consent so one is always issued.
     pub fn extra_params() -> Vec<(String, String)> {

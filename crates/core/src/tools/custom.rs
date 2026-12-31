@@ -463,6 +463,18 @@ impl Tool for HttpTool {
     fn spec(&self) -> ToolSpec {
         self.spec.clone()
     }
+    fn describe<'a>(
+        &'a self,
+        _cx: &'a ToolCx<'a>,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Option<String>> {
+        let url = match arg_values(&self.http.params, args) {
+            Ok(values) => fill_url(&self.http.url, &values),
+            Err(_) => self.http.url.clone(),
+        };
+        let summary = format!("{} {url}", self.http.method);
+        Box::pin(async move { Some(summary) })
+    }
     fn call<'a>(
         &'a self,
         _cx: &'a ToolCx<'a>,
@@ -553,6 +565,26 @@ impl ShellTool {
 impl Tool for ShellTool {
     fn spec(&self) -> ToolSpec {
         self.spec.clone()
+    }
+    fn describe<'a>(
+        &'a self,
+        _cx: &'a ToolCx<'a>,
+        args: &'a Value,
+    ) -> BoxFuture<'a, Option<String>> {
+        let parts: Vec<String> = match arg_values(&self.shell.params, args) {
+            Ok(values) => self
+                .shell
+                .argv
+                .iter()
+                .map(|a| fill_arg(a, &values))
+                .collect(),
+            Err(_) => self.shell.argv.clone(),
+        };
+        let mut cmd = parts.join(" ");
+        if cmd.chars().count() > 200 {
+            cmd = format!("{}…", cmd.chars().take(200).collect::<String>());
+        }
+        Box::pin(async move { Some(format!("Run `{cmd}`")) })
     }
     fn call<'a>(
         &'a self,
@@ -1231,5 +1263,24 @@ mod tests {
         assert_eq!(out.trim(), "hello world; rm -rf / $(id)");
         let (ok, out) = run(&core, &alice, "say", json!({ "who": "--help" })).await;
         assert!(!ok && out.contains("may not start with"), "{out}");
+
+        // Approval summaries are human-readable and never leak headers.
+        let reg = core.tool_registry(&alice).await.unwrap();
+        let tz = jiff::tz::TimeZone::UTC;
+        let cx = ToolCx {
+            core: &core,
+            user: &alice,
+            tz: &tz,
+            vision: false,
+        };
+        let shell_summary = reg
+            .get("say")
+            .unwrap()
+            .def
+            .tool
+            .describe(&cx, &json!({ "who": "Alice" }))
+            .await
+            .unwrap();
+        assert_eq!(shell_summary, "Run `echo hello Alice`");
     }
 }

@@ -663,3 +663,35 @@ async fn working_folder_files_are_indexed() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn uploaded_files_are_indexed_and_removed_on_delete() {
+    let core = testutil::core().await;
+    let alice = login(&core, "alice", Role::User).await;
+    let f = core
+        .upload_file(
+            &alice,
+            "recipe.md",
+            Some("text/markdown"),
+            b"Secret ingredient: cardamom-pistachio glaze".to_vec(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(core.memory_reconcile_files().await.unwrap(), 1);
+    let hits = core
+        .memory_search(&alice, "cardamom", 5, None)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].kind, "file");
+    assert!(hits[0].title.contains("recipe.md"), "{hits:?}");
+
+    core.delete_file(&alice, f.id).await.unwrap();
+    core.memory_reconcile_files().await.unwrap();
+    assert!(
+        core.memory_search(&alice, "cardamom", 5, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

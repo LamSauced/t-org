@@ -91,7 +91,7 @@
   .wrap { min-height: 100%; display: grid; place-content: center; padding: 1rem; gap: 0.5rem; }
   form { width: min(380px, calc(100vw - 2rem)); display: flex; flex-direction: column; gap: 0.85rem; padding: 1.5rem; }
   .brand { display: flex; align-items: center; gap: 0.5rem; font-weight: 700; font-size: 1.1rem; margin-bottom: 0.25rem; }
-  .logo { width: 22px; height: 22px; border-radius: 6px; background: var(--accent); }
+  .logo { width: 22px; height: 22px; border-radius: var(--radius-sm); background: var(--accent); }
   .ver { text-align: center; }
   pre { margin: 0; }
   :global(.wrap h1) { margin: 0; }

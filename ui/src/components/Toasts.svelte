@@ -33,6 +33,7 @@
     gap: 0.5rem;
     padding: 0.55rem 0.4rem 0.55rem 0.85rem;
     border-radius: var(--radius);
+    border: 1px solid var(--border-strong);
     background: var(--text);
     color: var(--bg);
     box-shadow: var(--shadow);

@@ -190,6 +190,8 @@ pub struct AttachmentInfo {
     pub filename: String,
     pub content_type: String,
     pub size: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cid: Option<String>,
 }
 
 /// Where an attachment comes from, as the model asked for it.
@@ -207,11 +209,18 @@ pub(crate) enum AttachmentRef {
     Workspace(String),
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedAttachment {
+    pub source: AttachmentRef,
+    pub inline: bool,
+    pub cid: Option<String>,
+}
+
 /// A message as parsed from the tool call, before attachments are resolved.
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedMessage {
     pub draft: Draft,
-    pub attachments: Vec<AttachmentRef>,
+    pub attachments: Vec<ParsedAttachment>,
 }
 
 const MAX_ATTACHMENTS: usize = 10;
@@ -276,7 +285,20 @@ fn addresses(v: Option<&Value>, field: &str) -> std::result::Result<Vec<String>,
     Ok(list)
 }
 
-fn attachment_refs(v: Option<&Value>, n: usize) -> std::result::Result<Vec<AttachmentRef>, String> {
+fn clean_cid(raw: &str) -> Option<String> {
+    let s: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(64)
+        .collect();
+    (!s.is_empty()).then_some(s)
+}
+
+fn attachment_refs(
+    v: Option<&Value>,
+    n: usize,
+) -> std::result::Result<Vec<ParsedAttachment>, String> {
     let Some(v) = v.filter(|v| !v.is_null()) else {
         return Ok(Vec::new());
     };
@@ -296,7 +318,7 @@ fn attachment_refs(v: Option<&Value>, n: usize) -> std::result::Result<Vec<Attac
     };
     let mut out = Vec::new();
     for a in items {
-        let r = if let Some(r) = id(a, "file_id") {
+        let source = if let Some(r) = id(a, "file_id") {
             AttachmentRef::File(r?)
         } else if let Some(r) = id(a, "note_id") {
             AttachmentRef::Note(r?)
@@ -322,7 +344,16 @@ fn attachment_refs(v: Option<&Value>, n: usize) -> std::result::Result<Vec<Attac
                 "message {n}: each attachment needs file_id, note_id, event_id, workspace_path, or filename + content"
             ));
         };
-        out.push(r);
+        let inline = a.get("inline").and_then(Value::as_bool).unwrap_or(false);
+        let cid = a
+            .get("cid")
+            .and_then(Value::as_str)
+            .and_then(clean_cid);
+        out.push(ParsedAttachment {
+            source,
+            inline,
+            cid,
+        });
     }
     Ok(out)
 }
@@ -410,43 +441,90 @@ fn human_size(n: usize) -> String {
     }
 }
 
+fn escape_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 /// Markdown → HTML for the email's HTML part. Raw HTML in the source is shown
-/// as text (the model can't inject markup, scripts or tracking pixels), images
-/// become their alt text, links keep only http(s)/mailto targets, and single
-/// line breaks are kept (letters stay letter-shaped).
-pub(crate) fn render_html(markdown: &str) -> String {
+/// as text (the model can't inject markup, scripts or tracking pixels). External
+/// images become their alt text; `cid:` images referencing an inline attachment
+/// in `inline_cids` (`(cid, filename)`) are emitted as safe `<img src="cid:...">`.
+/// Links keep only http(s)/mailto targets, and single line breaks are kept.
+pub(crate) fn render_html(markdown: &str, inline_cids: &[(&str, &str)]) -> String {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut bad_links = Vec::new();
-    let events = Parser::new_ext(markdown, opts).filter_map(|ev| match ev {
-        Event::Html(h) | Event::InlineHtml(h) => Some(Event::Text(h)),
-        Event::SoftBreak => Some(Event::HardBreak),
-        Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => None,
-        Event::Start(Tag::Link {
-            link_type,
-            dest_url,
-            title,
-            id,
-        }) => {
-            let lower = dest_url.to_ascii_lowercase();
-            let ok = ["http://", "https://", "mailto:"]
-                .iter()
-                .any(|p| lower.starts_with(p));
-            bad_links.push(!ok);
-            ok.then_some(Event::Start(Tag::Link {
+    let mut active_cid: Option<String> = None;
+    let mut cid_alt = String::new();
+    let mut events = Vec::new();
+    for ev in Parser::new_ext(markdown, opts) {
+        if active_cid.is_some() {
+            match ev {
+                Event::Text(t) | Event::Code(t) => cid_alt.push_str(&t),
+                Event::End(TagEnd::Image) => {
+                    let cid = active_cid.take().unwrap();
+                    let alt = escape_attr(&cid_alt);
+                    cid_alt.clear();
+                    events.push(Event::Html(
+                        format!(
+                            "<img src=\"cid:{cid}\" alt=\"{alt}\" style=\"max-width:100%;height:auto;\" />"
+                        )
+                        .into(),
+                    ));
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match ev {
+            Event::Html(h) | Event::InlineHtml(h) => events.push(Event::Text(h)),
+            Event::SoftBreak => events.push(Event::HardBreak),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                if let Some(target) = dest_url
+                    .strip_prefix("cid:")
+                    .or_else(|| dest_url.strip_prefix("CID:"))
+                    && let Some((cid, _)) = inline_cids.iter().find(|(c, name)| {
+                        c.eq_ignore_ascii_case(target) || name.eq_ignore_ascii_case(target)
+                    })
+                {
+                    active_cid = Some((*cid).to_owned());
+                    cid_alt.clear();
+                }
+            }
+            Event::End(TagEnd::Image) => {}
+            Event::Start(Tag::Link {
                 link_type,
                 dest_url,
                 title,
                 id,
-            }))
+            }) => {
+                let lower = dest_url.to_ascii_lowercase();
+                let ok = ["http://", "https://", "mailto:"]
+                    .iter()
+                    .any(|p| lower.starts_with(p));
+                bad_links.push(!ok);
+                if ok {
+                    events.push(Event::Start(Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    }));
+                }
+            }
+            Event::End(TagEnd::Link) => {
+                if !bad_links.pop().unwrap_or(false) {
+                    events.push(Event::End(TagEnd::Link));
+                }
+            }
+            e => events.push(e),
         }
-        Event::End(TagEnd::Link) => {
-            (!bad_links.pop().unwrap_or(false)).then_some(Event::End(TagEnd::Link))
-        }
-        e => Some(e),
-    });
+    }
     let mut body = String::new();
-    html::push_html(&mut body, events);
+    html::push_html(&mut body, events.into_iter());
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"></head><body style=\"font-family: -apple-system, \
          'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 15px; line-height: 1.5; color: #1d2129;\">\
@@ -485,7 +563,13 @@ pub(crate) fn preview(from: &str, drafts: &[Draft], limit: usize) -> String {
             let list: Vec<String> = d
                 .attachments
                 .iter()
-                .map(|a| format!("{} ({})", a.filename, human_size(a.size)))
+                .map(|a| {
+                    if let Some(cid) = &a.cid {
+                        format!("{} ({}, inline, cid: {cid})", a.filename, human_size(a.size))
+                    } else {
+                        format!("{} ({})", a.filename, human_size(a.size))
+                    }
+                })
                 .collect();
             s.push_str(&format!("\n   Attached: {}", list.join(", ")));
         }
@@ -736,6 +820,7 @@ impl Core {
                 filename,
                 content_type,
                 size: data.len(),
+                cid: None,
             },
             data,
         ))
@@ -758,11 +843,32 @@ impl Core {
         for (mi, m) in messages.into_iter().enumerate() {
             let mut d = m.draft;
             let mut total = 0;
-            for (ai, r) in m.attachments.iter().enumerate() {
-                let (info, data) = self
-                    .resolve_attachment(ctx, r)
+            let mut used_cids = std::collections::HashSet::new();
+            for (ai, att) in m.attachments.iter().enumerate() {
+                let (mut info, data) = self
+                    .resolve_attachment(ctx, &att.source)
                     .await
                     .map_err(|e| Error::invalid(format!("message {}: {e}", mi + 1)))?;
+                if att.inline {
+                    if !info.content_type.starts_with("image/") {
+                        return Err(Error::invalid(format!(
+                            "message {}: only image attachments can be inline ({})",
+                            mi + 1,
+                            info.filename
+                        )));
+                    }
+                    let base = att
+                        .cid
+                        .clone()
+                        .unwrap_or_else(|| format!("img{}", used_cids.len() + 1));
+                    let mut cid = base.clone();
+                    let mut suffix = 2usize;
+                    while !used_cids.insert(cid.to_ascii_lowercase()) {
+                        cid = format!("{base}-{suffix}");
+                        suffix += 1;
+                    }
+                    info.cid = Some(cid);
+                }
                 total += data.len();
                 if total > MAX_ATTACHMENT_BYTES {
                     return Err(Error::invalid(format!(
@@ -949,12 +1055,36 @@ impl Core {
     }
 }
 
+fn attachment_part(info: &AttachmentInfo, data: &[u8], inline: bool) -> std::result::Result<lettre::message::SinglePart, String> {
+    use lettre::message::Attachment;
+    let ct = ContentType::parse(&info.content_type).unwrap_or(ContentType::TEXT_PLAIN);
+    let text = info.content_type.starts_with("text/")
+        || info.content_type.starts_with("application/json");
+    let make = || {
+        if inline {
+            Attachment::new_inline(info.cid.clone().unwrap_or_else(|| info.filename.clone()))
+        } else {
+            Attachment::new(info.filename.clone())
+        }
+    };
+    if text {
+        Ok(make().body(data.to_vec(), ct))
+    } else {
+        let body = lettre::message::Body::new_with_encoding(
+            data.to_vec(),
+            lettre::message::header::ContentTransferEncoding::Base64,
+        )
+        .map_err(|_| "couldn't encode an attachment".to_owned())?;
+        Ok(make().body(body, ct))
+    }
+}
+
 fn build_message(
     from: &Mailbox,
     d: &Draft,
     files: &[&Vec<u8>],
 ) -> std::result::Result<Message, String> {
-    use lettre::message::{Attachment, MultiPart, SinglePart};
+    use lettre::message::{MultiPart, SinglePart};
     let mut b = Message::builder()
         .from(from.clone())
         .subject(d.subject.clone());
@@ -973,7 +1103,7 @@ fn build_message(
         } else {
             b.multipart(MultiPart::alternative_plain_html(
                 d.body.clone(),
-                render_html(&d.body),
+                render_html(&d.body, &[]),
             ))
             .map_err(|e| e.to_string())
         };
@@ -981,31 +1111,47 @@ fn build_message(
     if files.len() != d.attachments.len() {
         return Err("attachment data is missing".into());
     }
+    let mut inline_parts: Vec<(&AttachmentInfo, &[u8])> = Vec::new();
+    let mut regular_parts: Vec<(&AttachmentInfo, &[u8])> = Vec::new();
+    for (info, data) in d.attachments.iter().zip(files) {
+        if !plain && info.cid.is_some() {
+            inline_parts.push((info, data.as_slice()));
+        } else {
+            regular_parts.push((info, data.as_slice()));
+        }
+    }
+    if !plain && !inline_parts.is_empty() {
+        let cid_pairs: Vec<(&str, &str)> = inline_parts
+            .iter()
+            .filter_map(|(info, _)| info.cid.as_deref().map(|c| (c, info.filename.as_str())))
+            .collect();
+        let mut related =
+            MultiPart::related().singlepart(SinglePart::html(render_html(&d.body, &cid_pairs)));
+        for (info, data) in inline_parts {
+            related = related.singlepart(attachment_part(info, data, true)?);
+        }
+        let alt = MultiPart::alternative()
+            .singlepart(SinglePart::plain(d.body.clone()))
+            .multipart(related);
+        if regular_parts.is_empty() {
+            return b.multipart(alt).map_err(|e| e.to_string());
+        }
+        let mut mixed = MultiPart::mixed().multipart(alt);
+        for (info, data) in regular_parts {
+            mixed = mixed.singlepart(attachment_part(info, data, false)?);
+        }
+        return b.multipart(mixed).map_err(|e| e.to_string());
+    }
     let mut m = if plain {
         MultiPart::mixed().singlepart(SinglePart::plain(d.body.clone()))
     } else {
         MultiPart::mixed().multipart(MultiPart::alternative_plain_html(
             d.body.clone(),
-            render_html(&d.body),
+            render_html(&d.body, &[]),
         ))
     };
-    for (info, data) in d.attachments.iter().zip(files) {
-        let ct = ContentType::parse(&info.content_type).unwrap_or(ContentType::TEXT_PLAIN);
-        let text = info.content_type.starts_with("text/")
-            || info.content_type.starts_with("application/json");
-        let part = if text {
-            // Text stays readable (lettre picks 7bit / quoted-printable).
-            Attachment::new(info.filename.clone()).body((*data).clone(), ct)
-        } else {
-            // Binary files always as base64, which every client handles.
-            let body = lettre::message::Body::new_with_encoding(
-                (*data).clone(),
-                lettre::message::header::ContentTransferEncoding::Base64,
-            )
-            .map_err(|_| "couldn't encode an attachment".to_owned())?;
-            Attachment::new(info.filename.clone()).body(body, ct)
-        };
-        m = m.singlepart(part);
+    for (info, data) in regular_parts {
+        m = m.singlepart(attachment_part(info, data, false)?);
     }
     b.multipart(m).map_err(|e| e.to_string())
 }
@@ -1039,7 +1185,7 @@ impl Tool for DraftBatch {
                                 "format": { "type": "string", "enum": ["markdown", "plain"], "description": "Default markdown; plain sends text only" },
                                 "attachments": {
                                     "type": "array",
-                                    "description": "Files to attach. Each item is ONE of: {\"file_id\"} (a file the user uploaded; see file_list), {\"note_id\"} (a note, as .md), {\"event_id\"} (a calendar event, as an .ics invite), {\"workspace_path\"} (a file in the working folder), or {\"filename\", \"content\"} (a text file you write, e.g. a CSV).",
+                                    "description": "Files to attach. Each item is ONE of: {\"file_id\"} (a file the user uploaded; see file_list), {\"note_id\"} (a note, as .md), {\"event_id\"} (a calendar event, as an .ics invite), {\"workspace_path\"} (a file in the working folder), or {\"filename\", \"content\"} (a text file you write, e.g. a CSV). For inline images in Markdown HTML email, set \"inline\": true and optional \"cid\" (e.g. \"logo\") and embed as ![alt](cid:logo).",
                                     "items": {
                                         "type": "object",
                                         "properties": {
@@ -1048,7 +1194,9 @@ impl Tool for DraftBatch {
                                             "event_id": { "type": "string" },
                                             "workspace_path": { "type": "string" },
                                             "filename": { "type": "string" },
-                                            "content": { "type": "string" }
+                                            "content": { "type": "string" },
+                                            "inline": { "type": "boolean" },
+                                            "cid": { "type": "string" }
                                         }
                                     }
                                 }
