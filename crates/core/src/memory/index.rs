@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use torg_calendar::ItemData;
 
 use super::vec_to_blob;
@@ -167,14 +167,16 @@ fn message_chunks(conversation: &str, role: &str, date: &str, content: &str) -> 
 
 // ------------------------------------------------------------------ reconcile
 
-fn indexed_versions(tx: &Transaction<'_>, user: &str, kind: &str) -> Result<HashMap<String, i64>> {
-    let mut st = tx.prepare(
+fn indexed_versions(conn: &Connection, user: &str, kind: &str) -> Result<HashMap<String, i64>> {
+    let mut st = conn.prepare(
         "SELECT source_id, version FROM memory_sources WHERE user_id = ?1 AND kind = ?2",
     )?;
     let rows = st.query_map(params![user, kind], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Replace a source's chunks. Chunks whose text didn't change keep their
+/// vector, so only new text needs embedding.
 pub(super) fn replace_source(
     tx: &Transaction<'_>,
     user: &str,
@@ -184,15 +186,28 @@ pub(super) fn replace_source(
     conversation: Option<&str>,
     chunks: &[Chunk],
 ) -> Result<()> {
+    // text -> (model, embedding). A vector from an older model keeps that
+    // model's fingerprint, so it is still re-embedded later.
+    let vectors: HashMap<String, (Option<String>, Vec<u8>)> = {
+        let mut st = tx.prepare_cached(
+            "SELECT text, model, embedding FROM memory_chunks
+             WHERE kind = ?1 AND source_id = ?2 AND embedding IS NOT NULL",
+        )?;
+        st.query_map(params![kind, id], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
     tx.execute(
         "DELETE FROM memory_chunks WHERE kind = ?1 AND source_id = ?2",
         params![kind, id],
     )?;
     let mut ins = tx.prepare_cached(
-        "INSERT INTO memory_chunks (user_id, kind, source_id, conversation_id, title, text, source_time)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO memory_chunks (user_id, kind, source_id, conversation_id, title, text, source_time, model, embedding)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     for c in chunks {
+        let kept = vectors.get(&c.text);
         ins.execute(params![
             user,
             kind,
@@ -200,7 +215,9 @@ pub(super) fn replace_source(
             conversation,
             c.title,
             c.text,
-            version
+            version,
+            kept.and_then(|(model, _)| model.as_deref()),
+            kept.map(|(_, embedding)| embedding)
         ])?;
     }
     tx.execute(
@@ -223,109 +240,153 @@ pub(super) fn drop_source(tx: &Transaction<'_>, kind: &str, id: &str) -> Result<
     Ok(())
 }
 
-/// Bring one user's chunks in line with their data. Returns how many sources changed.
-pub(super) fn reconcile_user(conn: &mut Connection, user: &str) -> Result<usize> {
-    let tx = conn.transaction()?;
-    let mut changed = 0;
+/// What has to change in one user's index: (kind, source id) pairs.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Plan {
+    /// New or edited since they were indexed.
+    pub changed: Vec<(&'static str, String)>,
+    /// Indexed, but deleted since.
+    pub gone: Vec<(&'static str, String)>,
+}
 
-    // Notes
-    let mut seen = indexed_versions(&tx, user, "note")?;
-    {
-        let mut st =
-            tx.prepare("SELECT id, updated_at, title, body FROM notes WHERE user_id = ?1")?;
-        let rows: Vec<(String, i64, String, String)> = st
-            .query_map([user], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        for (id, ver, title, body) in rows {
-            if seen.remove(&id) != Some(ver) {
-                replace_source(
-                    &tx,
-                    user,
-                    "note",
-                    &id,
-                    ver,
-                    None,
-                    &note_chunks(&title, &body),
-                )?;
-                changed += 1;
-            }
-        }
+impl Plan {
+    fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.gone.is_empty()
     }
-    for id in seen.keys() {
-        drop_source(&tx, "note", id)?;
-        changed += 1;
-    }
+}
 
-    // Calendar items
-    let mut seen = indexed_versions(&tx, user, "item")?;
-    {
-        let mut st = tx
-            .prepare("SELECT id, updated_at, kind, data, done FROM cal_items WHERE user_id = ?1")?;
-        let rows: Vec<(String, i64, String, String, bool)> = st
-            .query_map([user], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        for (id, ver, kind, data, done) in rows {
-            if seen.remove(&id) == Some(ver) {
-                continue;
-            }
-            let chunks = match serde_json::from_str::<ItemData>(&data) {
-                Ok(d) => item_chunks(&kind, &d, done),
-                Err(_) => Vec::new(),
-            };
-            replace_source(&tx, user, "item", &id, ver, None, &chunks)?;
-            changed += 1;
-        }
-    }
-    for id in seen.keys() {
-        drop_source(&tx, "item", id)?;
-        changed += 1;
-    }
-
-    // Messages (immutable: only new ones and deletions matter)
-    let mut seen = indexed_versions(&tx, user, "message")?;
-    {
-        let mut st = tx.prepare(
-            "SELECT m.id, m.created_at, m.role, m.content, c.id, c.title
-             FROM messages m JOIN conversations c ON c.id = m.conversation_id
+/// Compare one user's data with their index by id and version only, without
+/// loading any text. Needs just a reader, so writers aren't held up.
+pub(super) fn plan_user(conn: &Connection, user: &str) -> Result<Plan> {
+    let mut plan = Plan::default();
+    for (kind, sql) in [
+        (
+            "note",
+            "SELECT id, updated_at FROM notes WHERE user_id = ?1",
+        ),
+        (
+            "item",
+            "SELECT id, updated_at FROM cal_items WHERE user_id = ?1",
+        ),
+        // Messages are immutable: only new ones and deletions matter.
+        (
+            "message",
+            "SELECT m.id, NULL FROM messages m JOIN conversations c ON c.id = m.conversation_id
              WHERE c.user_id = ?1 AND m.role IN ('user', 'assistant')",
-        )?;
-        let rows: Vec<(String, i64, String, String, String, String)> = st
-            .query_map([user], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        for (id, ver, role, content, conv, title) in rows {
-            if seen.remove(&id).is_some() {
-                continue;
+        ),
+    ] {
+        let mut indexed = indexed_versions(conn, user, kind)?;
+        let mut st = conn.prepare_cached(sql)?;
+        let mut rows = st.query([user])?;
+        while let Some(r) = rows.next()? {
+            let id: String = r.get(0)?;
+            let version: Option<i64> = r.get(1)?;
+            let current = indexed
+                .remove(&id)
+                .is_some_and(|v| version.is_none_or(|now| now == v));
+            if !current {
+                plan.changed.push((kind, id));
             }
-            let chunks = if content.trim().chars().count() < MIN_MESSAGE_CHARS {
-                Vec::new()
-            } else {
-                let date = jiff::Timestamp::from_millisecond(ver)
-                    .map(|t| t.strftime("%Y-%m-%d").to_string())
+        }
+        plan.gone.extend(indexed.into_keys().map(|id| (kind, id)));
+    }
+    Ok(plan)
+}
+
+/// A source as it is now, ready to index.
+struct Source {
+    version: i64,
+    /// Messages: their conversation.
+    conversation: Option<String>,
+    chunks: Vec<Chunk>,
+}
+
+/// Read one source; `None` if it no longer exists.
+fn load_source(conn: &Connection, user: &str, kind: &str, id: &str) -> Result<Option<Source>> {
+    let key = params![id, user];
+    Ok(match kind {
+        "note" => conn
+            .prepare_cached(
+                "SELECT updated_at, title, body FROM notes WHERE id = ?1 AND user_id = ?2",
+            )?
+            .query_row(key, |r| {
+                let (title, body): (String, String) = (r.get(1)?, r.get(2)?);
+                Ok(Source {
+                    version: r.get(0)?,
+                    conversation: None,
+                    chunks: note_chunks(&title, &body),
+                })
+            })
+            .optional()?,
+        "item" => conn
+            .prepare_cached(
+                "SELECT updated_at, kind, data, done FROM cal_items WHERE id = ?1 AND user_id = ?2",
+            )?
+            .query_row(key, |r| {
+                let (kind, data): (String, String) = (r.get(1)?, r.get(2)?);
+                let done = r.get(3)?;
+                let chunks = serde_json::from_str::<ItemData>(&data)
+                    .map(|d| item_chunks(&kind, &d, done))
                     .unwrap_or_default();
-                message_chunks(&title, &role, &date, content.trim())
-            };
-            replace_source(&tx, user, "message", &id, ver, Some(&conv), &chunks)?;
-            changed += 1;
+                Ok(Source {
+                    version: r.get(0)?,
+                    conversation: None,
+                    chunks,
+                })
+            })
+            .optional()?,
+        "message" => conn
+            .prepare_cached(
+                "SELECT m.created_at, m.role, m.content, c.id, c.title
+                 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                 WHERE m.id = ?1 AND c.user_id = ?2",
+            )?
+            .query_row(key, |r| {
+                let ver: i64 = r.get(0)?;
+                let (role, content): (String, String) = (r.get(1)?, r.get(2)?);
+                let title: String = r.get(4)?;
+                let content = content.trim();
+                let chunks = if content.chars().count() < MIN_MESSAGE_CHARS {
+                    Vec::new()
+                } else {
+                    let date = jiff::Timestamp::from_millisecond(ver)
+                        .map(|t| t.strftime("%Y-%m-%d").to_string())
+                        .unwrap_or_default();
+                    message_chunks(&title, &role, &date, content)
+                };
+                Ok(Source {
+                    version: ver,
+                    conversation: Some(r.get(3)?),
+                    chunks,
+                })
+            })
+            .optional()?,
+        _ => None,
+    })
+}
+
+/// Carry out a plan. Sources are read again here, so edits made since the
+/// plan are included, and ones deleted since are left for the next pass.
+fn apply_plan(conn: &mut Connection, user: &str, plan: &Plan) -> Result<usize> {
+    let tx = conn.transaction()?;
+    for (kind, id) in &plan.changed {
+        if let Some(src) = load_source(&tx, user, kind, id)? {
+            replace_source(
+                &tx,
+                user,
+                kind,
+                id,
+                src.version,
+                src.conversation.as_deref(),
+                &src.chunks,
+            )?;
         }
     }
-    for id in seen.keys() {
-        drop_source(&tx, "message", id)?;
-        changed += 1;
+    for (kind, id) in &plan.gone {
+        drop_source(&tx, kind, id)?;
     }
-
     tx.commit()?;
-    Ok(changed)
+    Ok(plan.changed.len() + plan.gone.len())
 }
 
 impl Core {
@@ -343,7 +404,11 @@ impl Core {
             .await?;
         let mut changed = 0;
         for u in users {
-            changed += self.db().write(move |c| reconcile_user(c, &u)).await?;
+            let user = u.clone();
+            let plan = self.db().read(move |c| plan_user(c, &user)).await?;
+            if !plan.is_empty() {
+                changed += self.db().write(move |c| apply_plan(c, &u, &plan)).await?;
+            }
         }
         Ok(changed)
     }

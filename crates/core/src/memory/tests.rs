@@ -695,3 +695,120 @@ async fn uploaded_files_are_indexed_and_removed_on_delete() {
             .is_empty()
     );
 }
+
+async fn plan(core: &Core, ctx: &UserCtx) -> index::Plan {
+    let user = ctx.user_id().to_string();
+    core.db()
+        .read(move |c| index::plan_user(c, &user))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn only_changed_sources_are_reindexed() {
+    let core = testutil::core().await;
+    let alice = login(&core, "alice", Role::User).await;
+    let a = note(&core, &alice, "A", "first note").await;
+    let b = note(&core, &alice, "B", "second note").await;
+    assert_eq!(plan(&core, &alice).await.changed.len(), 2);
+    index(&core).await;
+    assert_eq!(plan(&core, &alice).await, index::Plan::default());
+    assert_eq!(core.memory_reconcile().await.unwrap(), 0);
+
+    // Versions are in milliseconds: make sure the edit gets a new one.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    core.update_note(
+        &alice,
+        a,
+        NoteInput {
+            body: Some("edited".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    core.delete_note(&alice, b).await.unwrap();
+    let p = plan(&core, &alice).await;
+    assert_eq!(p.changed, [("note", a.to_string())]);
+    assert_eq!(p.gone, [("note", b.to_string())]);
+    assert_eq!(core.memory_reconcile().await.unwrap(), 2);
+    assert_eq!(plan(&core, &alice).await, index::Plan::default());
+}
+
+#[tokio::test]
+async fn unchanged_chunks_keep_their_vectors() {
+    let core = testutil::core().await;
+    let url = fake_embedding_server().await;
+    use_model(&core, &url, 0.3).await;
+    let alice = login(&core, "alice", Role::User).await;
+    let body = (0..100)
+        .map(|i| format!("Paragraph {i} has some words about topic{i}."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let id = note(&core, &alice, "Long", &body).await;
+    core.memory_reconcile().await.unwrap();
+    let all = core.memory_embed_pending().await.unwrap();
+    assert!(all > 3, "{all}");
+
+    // Adding to the end leaves the earlier chunks as they were.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    core.update_note(
+        &alice,
+        id,
+        NoteInput {
+            body: Some(format!("{body}\n\nA closing line about zebras.")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(core.memory_reconcile().await.unwrap(), 1);
+    let again = core.memory_embed_pending().await.unwrap();
+    assert!((1..=2).contains(&again), "{again} of {all} re-embedded");
+
+    // Every vector, kept or new, belongs to its chunk's text.
+    let rows: Vec<(String, Vec<u8>)> = core
+        .db()
+        .read(|c| {
+            let mut st = c.prepare("SELECT text, embedding FROM memory_chunks")?;
+            Ok(st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(rows.len() >= all);
+    for (text, blob) in rows {
+        let want = torg_providers::embed::normalize(fake_vec(&text));
+        let sim = torg_providers::embed::dot(&want, &blob_to_vec(&blob));
+        assert!(sim > 0.999, "{sim}: {text}");
+    }
+
+    // After a model change, kept vectors don't count as current.
+    core.set_embedding_settings(
+        &AdminCtx::local_operator(),
+        EmbeddingInput {
+            model: Some("fake-2".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    core.update_note(
+        &alice,
+        id,
+        NoteInput {
+            body: Some(body),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    core.memory_reconcile().await.unwrap();
+    let st = core
+        .memory_status(&AdminCtx::local_operator())
+        .await
+        .unwrap();
+    assert_eq!(st.pending, st.chunks);
+}
